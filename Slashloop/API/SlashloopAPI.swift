@@ -22,6 +22,7 @@ struct SlashloopAPI {
 
     /// Groups scheduled from `from` to `to`, plus drafts (the server always adds those).
     func posts(from: Date, to: Date) async throws -> CalendarResponse {
+        if session.isDemo { return DemoData.calendar() }
         var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "from", value: String(Int(from.timeIntervalSince1970))),
@@ -34,6 +35,10 @@ struct SlashloopAPI {
     /// Mark posts as posted by hand: the engine skips them from then on, and an
     /// Instagram link lets slashloop pick up the real permalink and stats.
     func markPosted(groupId: String, postId: String?, releaseUrl: String?) async throws {
+        if session.isDemo {
+            try await Task.sleep(for: .milliseconds(400))
+            return DemoData.markPosted(groupId)
+        }
         var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "id", value: groupId)]
         var body: [String: String] = ["state": "MANUAL"]
@@ -44,6 +49,13 @@ struct SlashloopAPI {
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        _ = try await send(request)
+    }
+
+    /// Ask slashloop to delete the account and all its data (done within 30 days).
+    func deleteAccount() async throws {
+        var request = URLRequest(url: AppConfig.apiBase.appending(path: "api/app/account"))
+        request.httpMethod = "DELETE"
         _ = try await send(request)
     }
 

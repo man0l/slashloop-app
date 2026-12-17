@@ -1,0 +1,73 @@
+name: App Store screenshots
+
+# Runs the app in demo mode (bundled sample reels, no account) on the
+# largest iPhone simulator and saves the App Store screenshots
+# (6.9" display, 1320 x 2868).
+
+on:
+  push:
+    branches: [main]
+    paths: ["Slashloop/**", "project.yml", ".github/workflows/screenshots.yml"]
+  workflow_dispatch:
+
+jobs:
+  screenshots:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick and boot the simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if "Pro Max" in d["name"]]
+          print(phones[-1]["udid"])')
+          xcrun simctl list devices | grep "$UDID"
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Slashloop.xcodeproj \
+            -scheme Slashloop \
+            -configuration Debug \
+            -destination "id=$UDID" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee xcodebuild.log | grep -E '(error|BUILD)' || (tail -80 xcodebuild.log; exit 1)
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Slashloop.app
+
+      - name: Take the screenshots
+        run: |
+          mkdir -p screenshots
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+          shot() {
+            name=$1; shift
+            xcrun simctl terminate "$UDID" dev.slashloop.app 2>/dev/null || true
+            xcrun simctl launch "$UDID" dev.slashloop.app "$@"
+            sleep 8
+            xcrun simctl io "$UDID" screenshot "screenshots/$name.png"
+          }
+          shot 2-queue -demo YES -demoScreen queue
+          shot 3-detail -demo YES -demoScreen detail
+          shot 4-posted -demo YES -demoScreen posted
+          shot 1-sign-in
+          xcrun simctl ui "$UDID" appearance dark
+          shot 5-queue-dark -demo YES -demoScreen queue
+          sips -g pixelWidth -g pixelHeight screenshots/*.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots

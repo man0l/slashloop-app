@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 import Observation
 
@@ -9,8 +10,11 @@ final class SessionStore {
     private(set) var session: AuthSession?
     var isWorking = false
     var errorMessage: String?
+    /// A non-error note for the sign-in screen (e.g. after deleting the account).
+    var notice: String?
 
     var isSignedIn: Bool { session != nil }
+    var isDemo: Bool { session?.isDemo == true }
     var email: String? { session?.email }
 
     private static let keychainKey = "session"
@@ -21,6 +25,13 @@ final class SessionStore {
         if let data = Keychain.get(Self.keychainKey) {
             session = try? JSONDecoder().decode(AuthSession.self, from: data)
         }
+    }
+
+    /// Sample reels without an account. Not kept: the next launch starts signed out.
+    func startDemo() {
+        DemoData.reset()
+        errorMessage = nil
+        session = .demo
     }
 
     private var client: AuthClient { AuthClient(apiBase: AppConfig.apiBase) }
@@ -39,6 +50,17 @@ final class SessionStore {
         }
     }
 
+    /// Sign in with Apple, finished in the app; `nonce` is the raw value whose
+    /// SHA-256 went to Apple.
+    func signInWithApple(identityToken: String, nonce: String) async {
+        await run { try await self.client.apple(identityToken: identityToken, nonce: nonce) }
+    }
+
+    func signInWithAppleFailed(_ error: Error) {
+        if (error as? ASAuthorizationError)?.code == .canceled { return }
+        errorMessage = error.localizedDescription
+    }
+
     /// A scanned QR (or pasted code).
     func redeem(code: String) async {
         await run { try await self.client.redeem(code: code, verifier: nil) }
@@ -51,8 +73,15 @@ final class SessionStore {
     }
 
     func signOut() async {
-        if let session { await client.signOut(session) }
+        if let session, !session.isDemo { await client.signOut(session) }
         store(nil)
+    }
+
+    /// Files the deletion request with slashloop, then signs out.
+    func deleteAccount() async throws {
+        try await SlashloopAPI(session: self).deleteAccount()
+        await signOut()
+        notice = "We got your request. Your account and its data will be deleted within 30 days, and we'll email you when it's done."
     }
 
     // MARK: Tokens
@@ -60,6 +89,7 @@ final class SessionStore {
     /// A non-expiring access token, refreshing (once, shared) when needed.
     func accessToken(forceRefresh: Bool = false) async throws -> String {
         guard let current = session else { throw APIError.signedOut }
+        if current.isDemo { return current.accessToken }
         if !forceRefresh && !current.needsRefresh { return current.accessToken }
         if let refreshTask { return try await refreshTask.value.accessToken }
 
@@ -86,6 +116,7 @@ final class SessionStore {
     private func run(_ work: @escaping () async throws -> AuthSession) async {
         isWorking = true
         errorMessage = nil
+        notice = nil
         defer { isWorking = false }
         do {
             store(try await work())
@@ -98,7 +129,7 @@ final class SessionStore {
 
     private func store(_ session: AuthSession?) {
         self.session = session
-        if let session, let data = try? JSONEncoder().encode(session) {
+        if let session, !session.isDemo, let data = try? JSONEncoder().encode(session) {
             Keychain.set(data, for: Self.keychainKey)
         } else {
             Keychain.remove(Self.keychainKey)

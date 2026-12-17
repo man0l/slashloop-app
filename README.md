@@ -22,11 +22,18 @@ Instagram on it instead. If Instagram isn't installed, you get the iOS share she
 
 | Method | How |
 |---|---|
+| **Sign in with Apple** | Native Apple sheet. The server checks Apple's identity token (`POST /api/app/apple`) and signs the Apple-verified email in; a new email gets a new slashloop account. |
 | **Continue with Google** | Opens slashloop's sign-in in the system browser sheet and returns to the app. **More sign-in options** offers GitHub and email on the same page. |
 | **Scan QR code** | On a computer signed in to slashloop, open `https://mcp.slashloop.dev/app/pair` and scan the code with the app. The iOS Camera app works too, since the code is a `slashloop://pair?code=…` link. |
 | **Email + password** | Signs in to your slashloop (Supabase) account directly. |
 
-All three paths end with the same Supabase session the slashloop web app uses. The
+**No account? Try the demo** opens sample reels bundled with the app (`Slashloop/Demo/`), with no
+network calls. App Review and the screenshot run use it.
+
+**Settings → Delete account** files a deletion request (`DELETE /api/app/account`): slashloop
+deletes the account and its data within 30 days and emails the user.
+
+All the sign-in paths end with the same Supabase session the slashloop web app uses. The
 session is stored in the Keychain and refreshed automatically.
 
 ### Server side
@@ -37,6 +44,8 @@ The QR and browser sign-in use these endpoints in the `slashloop` repo (`api/app
 - `POST /api/app/pair` takes a Supabase Bearer token and returns a 2-minute code. When the app
   starts the sign-in, the code is bound to the app's PKCE challenge.
 - `POST /api/app/pair/redeem` takes `{ code, verifier? }` and returns a Supabase session for that user.
+- `POST /api/app/apple` takes `{ identityToken, nonce }` and returns a Supabase session for the Apple ID's email.
+- `DELETE /api/app/account` files an account-deletion request for the signed-in user.
 - `/app/pair` is the page that shows the QR code (or, with `?mode=app`, hands the code back to the app).
 
 Posts come from `GET /api/social/posts`. Marking a post as posted is `PATCH /api/social/posts?id=<group>`
@@ -63,7 +72,9 @@ run on a device. Photos, the camera and Instagram don't work in the simulator.
 | `FacebookAppID` | `1817307489408008` | Meta app id sent to Instagram's Share to Reels. The Meta app must be **Live**. |
 
 CI (`.github/workflows/ios.yml`) generates the project, builds it, and runs the unit tests on an
-iPhone simulator for every push.
+iPhone simulator for every push. `release.yml` builds the unsigned App Store archive, and
+`screenshots.yml` captures the App Store screenshots from demo mode on the 6.9" simulator.
+Launch the app with `-demo YES` (and `-demoScreen detail|posted`) to open the same screens.
 
 ## Layout
 

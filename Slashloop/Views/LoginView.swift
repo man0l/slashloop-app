@@ -1,7 +1,11 @@
+import AuthenticationServices
+import CryptoKit
 import SwiftUI
 
 struct LoginView: View {
     @Environment(SessionStore.self) private var session
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var appleNonce = ""
     @State private var showScanner = false
     @State private var showEmail = false
     @State private var email = ""
@@ -22,6 +26,26 @@ struct LoginView: View {
                         emailForm
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
+                        SignInWithAppleButton(.continue) { request in
+                            appleNonce = Self.randomNonce()
+                            request.requestedScopes = [.email]
+                            request.nonce = Self.sha256(appleNonce)
+                        } onCompletion: { result in
+                            switch result {
+                            case .success(let authorization):
+                                guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                                      let token = credential.identityToken.flatMap({ String(data: $0, encoding: .utf8) })
+                                else { return }
+                                let nonce = appleNonce
+                                Task { await session.signInWithApple(identityToken: token, nonce: nonce) }
+                            case .failure(let error):
+                                session.signInWithAppleFailed(error)
+                            }
+                        }
+                        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                        .frame(height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
                         Button {
                             Task { await session.signInWithWeb(.google) }
                         } label: {
@@ -53,7 +77,20 @@ struct LoginView: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
+
+                        Button("No account? Try the demo") {
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { session.startDemo() }
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.brand)
                     }
+                }
+
+                if let notice = session.notice {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
 
                 if let error = session.errorMessage, !showScanner {
@@ -125,6 +162,20 @@ struct LoginView: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(.secondary)
         }
+    }
+
+    /// A fresh random value per Apple sign-in; Apple only ever sees its hash.
+    private static func randomNonce() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func sha256(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private func submit() {

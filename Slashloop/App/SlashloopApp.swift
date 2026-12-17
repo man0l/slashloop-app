@@ -2,7 +2,16 @@ import SwiftUI
 
 @main
 struct SlashloopApp: App {
-    @State private var session = SessionStore()
+    @State private var session: SessionStore
+
+    init() {
+        let session = SessionStore()
+        // App Store screenshots: `-demo YES` opens straight into the sample reels.
+        if UserDefaults.standard.bool(forKey: "demo") {
+            session.startDemo()
+        }
+        _session = State(initialValue: session)
+    }
 
     var body: some Scene {
         WindowGroup {

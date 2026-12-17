@@ -111,3 +111,37 @@ final class ReelShareTests: XCTestCase {
         XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/stream?id=1")!).pathExtension, "mp4")
     }
 }
+
+@MainActor
+final class DemoTests: XCTestCase {
+    override func setUp() async throws {
+        DemoData.reset()
+    }
+
+    func testDemoReelsShipInTheAppAndPlayLocally() throws {
+        let groups = DemoData.calendar().groups
+        XCTAssertFalse(groups.filter(\.isPending).isEmpty)
+        XCTAssertFalse(groups.filter(\.isDone).isEmpty)
+        for group in groups {
+            let video = try XCTUnwrap(group.video.flatMap { URL(string: $0.url) })
+            XCTAssertTrue(video.isFileURL, group.groupId)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: video.path()), group.groupId)
+            // A bundled reel is used in place: no download, no cache copy.
+            XCTAssertEqual(VideoCache.cached(video), video)
+        }
+    }
+
+    func testMarkingADemoReelPostedMovesIt() {
+        let first = DemoData.calendar().groups.first(where: \.isPending)!
+        DemoData.markPosted(first.groupId)
+        let after = DemoData.calendar().groups.first { $0.groupId == first.groupId }!
+        XCTAssertEqual(after.state, .postedManually)
+    }
+
+    func testTheDemoSessionIsNeverARealOne() {
+        XCTAssertTrue(AuthSession.demo.isDemo)
+        XCTAssertFalse(AuthSession.demo.needsRefresh)
+        let real = AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "user-1", email: nil)
+        XCTAssertFalse(real.isDemo)
+    }
+}

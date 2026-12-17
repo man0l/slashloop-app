@@ -17,6 +17,13 @@ targets:
     platform: iOS
     sources:
       - path: Slashloop
+    # Sign in with Apple (App Review 4.8). Release builds get the same
+    # entitlement when they are signed for the App Store.
+    entitlements:
+      path: Slashloop/Slashloop.entitlements
+      properties:
+        com.apple.developer.applesignin:
+          - Default
     info:
       path: Slashloop/Info.plist
       properties:

@@ -72,6 +72,13 @@ struct QueueView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                if session.isDemo && !Screenshots.isRunning {
+                    Section {
+                        Label("Demo with sample reels. Sign in to see the reels you schedule in slashloop.", systemImage: "sparkles")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     Picker("Show", selection: $filter) {
                         ForEach(QueueModel.Filter.allCases) { Text($0.rawValue).tag($0) }
@@ -101,7 +108,10 @@ struct QueueView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
             }
-            .task { await model.load(session) }
+            .task {
+                await model.load(session)
+                Screenshots.open(model: model, filter: &filter, path: &path)
+            }
             .onAppear { VideoCache.prune() }
         }
     }
@@ -232,7 +242,7 @@ struct AccountMenu: View {
                 Text(email)
             }
             Button("Settings", systemImage: "gearshape") { showSettings = true }
-            Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+            Button(session.isDemo ? "Leave the demo" : "Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                 Task { await session.signOut() }
             }
         } label: {

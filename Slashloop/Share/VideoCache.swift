@@ -17,6 +17,8 @@ enum VideoCache {
     }
 
     static func cached(_ remote: URL) -> URL? {
+        // Demo reels ship in the app bundle.
+        if remote.isFileURL { return remote }
         let local = localURL(for: remote)
         return FileManager.default.fileExists(atPath: local.path()) ? local : nil
     }

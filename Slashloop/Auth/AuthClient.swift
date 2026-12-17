@@ -10,6 +10,11 @@ struct AuthSession: Codable, Equatable {
 
     /// Refresh a minute early so a request never leaves with a dying token.
     var needsRefresh: Bool { expiresAt.timeIntervalSinceNow < 60 }
+
+    /// "Try the demo": sample reels, no account, nothing leaves the phone.
+    static let demo = AuthSession(accessToken: "demo", refreshToken: "demo", expiresAt: .distantFuture,
+                                  userID: "demo", email: "Demo account")
+    var isDemo: Bool { userID == Self.demo.userID }
 }
 
 /// Supabase project the server points the app at (GET /api/app/config).
@@ -97,7 +102,16 @@ struct AuthClient {
     func redeem(code: String, verifier: String?) async throws -> AuthSession {
         var body = ["code": code]
         if let verifier { body["verifier"] = verifier }
-        var request = URLRequest(url: apiBase.appending(path: "api/app/pair/redeem"))
+        return try await post("api/app/pair/redeem", body)
+    }
+
+    /// Trade a Sign in with Apple identity token (issued for SHA-256(nonce)) for a session.
+    func apple(identityToken: String, nonce: String) async throws -> AuthSession {
+        try await post("api/app/apple", ["identityToken": identityToken, "nonce": nonce])
+    }
+
+    private func post(_ path: String, _ body: [String: String]) async throws -> AuthSession {
+        var request = URLRequest(url: apiBase.appending(path: path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
