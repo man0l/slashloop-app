@@ -166,11 +166,11 @@ final class QueueTests: XCTestCase {
             XCTAssertTrue(Calendar.current.isDateInToday(group.date!) || group.date! < Date(), group.groupId)
         }
         XCTAssertEqual(toPost.map(\.publishDate), toPost.map(\.publishDate).sorted())
-        XCTAssertFalse(toPost.contains { $0.groupId == "demo-5" }, "tomorrow's reel stays on tomorrow")
+        XCTAssertFalse(toPost.contains { ["demo-5", "demo-7"].contains($0.groupId) }, "tomorrow's reels stay on tomorrow")
 
         model.day = Calendar.current.date(byAdding: .day, value: 1, to: model.day)!
         await model.load(session)
-        XCTAssertEqual(model.items(for: .toPost).map(\.groupId), ["demo-5"])
+        XCTAssertEqual(model.items(for: .toPost).map(\.groupId), ["demo-7", "demo-5"])
     }
 
     func testSwipesMoveReelsBetweenDraftAndScheduled() async throws {
