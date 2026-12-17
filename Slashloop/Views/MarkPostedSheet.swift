@@ -13,12 +13,28 @@ struct MarkPostedSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var succeeded = false
+    @State private var captionCopied = false
 
     private var openPosts: [Post] { group.posts.filter(\.isOpen) }
 
     var body: some View {
         NavigationStack {
             Form {
+                if !group.content.isEmpty {
+                    Section {
+                        Button {
+                            ReelShare.copyCaption(group.content)
+                            captionCopied = UIPasteboard.general.string == group.content
+                        } label: {
+                            Label(captionCopied ? "Caption copied" : "Copy caption", systemImage: captionCopied ? "checkmark" : "doc.on.doc")
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                        .sensoryFeedback(.success, trigger: captionCopied) { _, new in new }
+                    } footer: {
+                        Text("Not posted yet? Copy the caption, tap Not yet, switch back to Instagram, then long-press the caption box and tap Paste.")
+                    }
+                }
+
                 Section {
                     ForEach(openPosts) { post in
                         Toggle(isOn: binding(for: post.id)) {

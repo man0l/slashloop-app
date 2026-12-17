@@ -5,8 +5,8 @@ import Foundation
 /// from save to Photos to the Instagram handoff, works offline.
 @MainActor
 enum DemoData {
-    /// Groups marked posted during this demo run.
-    private static var posted: [String: Date] = [:]
+    /// Changes made during this demo run (swipes, "Mark posted").
+    private static var overrides: [String: (state: PostGroup.State, date: Date?)] = [:]
 
     static func calendar(now: Date = Date()) -> CalendarResponse {
         let calendar = Calendar.current
@@ -15,39 +15,44 @@ enum DemoData {
             let day = calendar.date(byAdding: .day, value: dayOffset, to: today)!
             return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day)!.timeIntervalSince1970
         }
+        // Today's reels start an hour from now (19:00 at the latest), 90 min apart.
+        let first = min(now.addingTimeInterval(3600).timeIntervalSince1970, at(0, 19))
+        let slot = { (n: Int) in first + Double(n) * 5400 }
 
         var groups = [
-            group("demo-1", reel: 1, date: max(now.addingTimeInterval(2 * 3600), Date(timeIntervalSince1970: at(0, 18))).timeIntervalSince1970,
+            group("demo-1", reel: 1, date: slot(0),
                   caption: "3 tiny habits that fixed my mornings ☀️ Save this for tomorrow.\n\n#morningroutine #productivity #habits",
                   providers: ["instagram", "tiktok"]),
-            group("demo-2", reel: 2, date: at(1, 9, 30),
+            group("demo-2", reel: 2, date: slot(1),
                   caption: "POV: you batch-film a whole week of content in one afternoon 🎬\n\n#contentcreator #creatortips #reels",
                   providers: ["instagram"]),
-            group("demo-3", reel: 3, date: at(2, 12),
+            group("demo-3", reel: 3, date: slot(2),
                   caption: "The hook formula behind our best reel this month 👇 Comment HOOK and I'll send the template.\n\n#hooks #socialmediatips",
-                  providers: ["instagram", "youtube"]),
-            group("demo-5", reel: 1, date: at(4, 17, 45),
+                  providers: ["instagram", "youtube"], state: .draft, postState: "DRAFT"),
+            group("demo-5", reel: 1, date: at(1, 17, 45),
                   caption: "Stop scrolling for ideas. Steal these 5 reel formats instead 🔁\n\n#reelideas #instagramgrowth",
                   providers: ["instagram"]),
-            group("demo-4", reel: 4, date: at(-1, 19),
+            group("demo-4", reel: 4, date: max(today.timeIntervalSince1970 + 60, now.timeIntervalSince1970 - 2 * 3600),
                   caption: "Behind the scenes of a 60-second edit ✂️\n\n#editing #behindthescenes",
-                  providers: ["instagram"], state: .postedManually, postState: "PUBLISHED"),
+                  providers: ["instagram"], state: .postedManually, postState: "MANUAL"),
         ]
-        for (id, date) in posted {
+        for (id, change) in overrides {
             guard let index = groups.firstIndex(where: { $0.groupId == id }) else { continue }
-            let old = groups[index]
-            groups[index] = PostGroup(groupId: old.groupId, publishDate: date.timeIntervalSince1970, content: old.content,
-                                      media: old.media, state: .postedManually, posts: old.posts)
+            groups[index] = groups[index].with(state: change.state, date: change.date)
         }
         return CalendarResponse(groups: groups, drafts: [])
     }
 
+    static func set(_ groupId: String, state: PostGroup.State, date: Date? = nil) {
+        overrides[groupId] = (state, date)
+    }
+
     static func markPosted(_ groupId: String) {
-        posted[groupId] = Date()
+        set(groupId, state: .postedManually)
     }
 
     static func reset() {
-        posted = [:]
+        overrides = [:]
     }
 
     private static func group(_ id: String, reel: Int, date: TimeInterval, caption: String, providers: [String],

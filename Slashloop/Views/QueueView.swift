@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The reels waiting to be posted by hand, soonest first.
+/// The reels to post by hand on one day (today by default), soonest first.
 @MainActor
 @Observable
 final class QueueModel {
@@ -13,15 +13,22 @@ final class QueueModel {
     private(set) var groups: [PostGroup] = []
     private(set) var loaded = false
     var errorMessage: String?
+    /// A swipe that didn't go through.
+    var actionError: String?
+    /// The day on screen (start of day).
+    var day = Calendar.current.startOfDay(for: Date())
 
-    /// Overdue posts from the last few days still show; three weeks ahead.
+    /// Today also lists what's still overdue from the last few days.
     static let lookBack: TimeInterval = 3 * 86_400
-    static let lookAhead: TimeInterval = 21 * 86_400
+
+    var isToday: Bool { Calendar.current.isDateInToday(day) }
 
     func load(_ session: SessionStore) async {
         do {
             let now = Date()
-            let response = try await SlashloopAPI(session: session).posts(from: now - Self.lookBack, to: now + Self.lookAhead)
+            let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: day)!
+            let from = min(day, now - Self.lookBack)
+            let response = try await SlashloopAPI(session: session).posts(from: from, to: dayEnd)
             var seen = Set<String>()
             let all = (response.groups + response.drafts).filter { seen.insert($0.groupId).inserted }
             withAnimation(.snappy) {
@@ -40,25 +47,58 @@ final class QueueModel {
     }
 
     func items(for filter: Filter) -> [PostGroup] {
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: Date())
+        func onDay(_ group: PostGroup) -> Bool {
+            guard let date = group.date else { return false }
+            if calendar.isDate(date, inSameDayAs: day) { return true }
+            return isToday && filter == .toPost && group.isPending && date < todayStart
+        }
         switch filter {
         case .toPost:
-            // Dated posts by time, then undated drafts.
-            return groups.filter(\.isPending).sorted { lhs, rhs in
-                switch (lhs.date, rhs.date) {
-                case let (l?, r?): return l < r
-                case (.some, nil): return true
-                case (nil, .some): return false
-                case (nil, nil): return lhs.groupId < rhs.groupId
-                }
-            }
+            return groups.filter { $0.isPending && onDay($0) }.sorted { $0.publishDate < $1.publishDate }
         case .posted:
-            return groups.filter(\.isDone).sorted { $0.publishDate > $1.publishDate }
+            return groups.filter { $0.isDone && onDay($0) }.sorted { $0.publishDate > $1.publishDate }
         }
+    }
+
+    /// Drafts with no time yet; they belong to no day, so they're listed under every day.
+    var undatedDrafts: [PostGroup] {
+        groups.filter { $0.isPending && $0.date == nil }.sorted { $0.groupId < $1.groupId }
     }
 
     /// Optimistic: a post marked as posted moves tabs right away.
     func markedPosted(_ groupId: String) {
-        withAnimation(.snappy) { groups.removeAll { $0.groupId == groupId } }
+        replace(groupId) { $0.with(state: .postedManually) }
+    }
+
+    /// Swipe: scheduled → draft (slashloop stops auto-publishing it).
+    func moveToDraft(_ group: PostGroup, session: SessionStore) async {
+        await change(group, to: group.with(state: .draft)) {
+            try await SlashloopAPI(session: session).moveToDraft(groupId: group.groupId)
+        }
+    }
+
+    /// Swipe: draft → scheduled at `date`.
+    func schedule(_ group: PostGroup, at date: Date, session: SessionStore) async {
+        await change(group, to: group.with(state: .queued, date: date)) {
+            try await SlashloopAPI(session: session).schedule(groupId: group.groupId, at: date)
+        }
+    }
+
+    private func change(_ group: PostGroup, to updated: PostGroup, _ write: () async throws -> Void) async {
+        replace(group.groupId) { _ in updated }
+        do {
+            try await write()
+        } catch {
+            replace(group.groupId) { _ in group }
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func replace(_ groupId: String, _ transform: (PostGroup) -> PostGroup) {
+        guard let index = groups.firstIndex(where: { $0.groupId == groupId }) else { return }
+        withAnimation(.snappy) { groups[index] = transform(groups[index]) }
     }
 }
 
@@ -67,6 +107,7 @@ struct QueueView: View {
     @State private var model = QueueModel()
     @State private var filter: QueueModel.Filter = .toPost
     @State private var path: [PostGroup] = []
+    @State private var scheduling: PostGroup?
     @Namespace private var zoom
 
     var body: some View {
@@ -80,19 +121,28 @@ struct QueueView: View {
                     }
                 }
                 Section {
-                    Picker("Show", selection: $filter) {
-                        ForEach(QueueModel.Filter.allCases) { Text($0.rawValue).tag($0) }
+                    VStack(spacing: 10) {
+                        Picker("Show", selection: $filter) {
+                            ForEach(QueueModel.Filter.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        DayBar(day: $model.day)
                     }
-                    .pickerStyle(.segmented)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
 
-                let items = model.items(for: filter)
-                ForEach(items) { group in
-                    NavigationLink(value: group) {
-                        PostRow(group: group)
-                            .zoomSource(id: group.groupId, in: zoom)
+                Section {
+                    ForEach(model.items(for: filter)) { group in
+                        row(group)
+                    }
+                }
+
+                if filter == .toPost && !model.undatedDrafts.isEmpty {
+                    Section("Drafts without a time") {
+                        ForEach(model.undatedDrafts) { group in
+                            row(group)
+                        }
                     }
                 }
             }
@@ -100,7 +150,7 @@ struct QueueView: View {
             .animation(.snappy, value: filter)
             .overlay { emptyState }
             .refreshable { await model.load(session) }
-            .navigationTitle("Reels")
+            .navigationTitle(model.isToday ? "Today" : model.day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
             .navigationDestination(for: PostGroup.self) { group in
                 PostDetailView(group: group) { model.markedPosted(group.groupId) }
                     .zoomTransition(id: group.groupId, in: zoom)
@@ -108,11 +158,55 @@ struct QueueView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
             }
-            .task {
+            .task(id: model.day) {
                 await model.load(session)
                 Screenshots.open(model: model, filter: &filter, path: &path)
             }
             .onAppear { VideoCache.prune() }
+            .sheet(item: $scheduling) { group in
+                ScheduleSheet(group: group) { date in
+                    Task { await model.schedule(group, at: date, session: session) }
+                }
+            }
+            .alert("Couldn't change the post", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.actionError ?? "")
+            }
+        }
+    }
+
+    private func row(_ group: PostGroup) -> some View {
+        NavigationLink(value: group) {
+            PostRow(group: group)
+                .zoomSource(id: group.groupId, in: zoom)
+        }
+        // Swipe either way to switch between Draft and Scheduled.
+        .swipeActions(edge: .leading, allowsFullSwipe: true) { draftToggle(group) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) { draftToggle(group) }
+    }
+
+    @ViewBuilder
+    private func draftToggle(_ group: PostGroup) -> some View {
+        if group.isScheduled {
+            Button {
+                Task { await model.moveToDraft(group, session: session) }
+            } label: {
+                Label("Draft", systemImage: "square.and.pencil")
+            }
+            .tint(.gray)
+        } else if group.isDraft {
+            Button {
+                // A draft with a time still ahead is scheduled for it; otherwise pick one.
+                if let date = group.date, date > Date().addingTimeInterval(ScheduleSheet.lead) {
+                    Task { await model.schedule(group, at: date, session: session) }
+                } else {
+                    scheduling = group
+                }
+            } label: {
+                Label("Schedule", systemImage: "calendar.badge.clock")
+            }
+            .tint(.blue)
         }
     }
 
@@ -128,15 +222,88 @@ struct QueueView: View {
             } actions: {
                 Button("Try again") { Task { await model.load(session) } }
             }
-        } else if model.items(for: filter).isEmpty {
+        } else if model.items(for: filter).isEmpty && (filter == .posted || model.undatedDrafts.isEmpty) {
             ContentUnavailableView(
-                filter == .toPost ? "Nothing to post" : "Nothing posted yet",
+                filter == .toPost ? "Nothing to post" : "Nothing posted",
                 systemImage: filter == .toPost ? "checkmark.seal" : "tray",
                 description: Text(filter == .toPost
-                    ? "Reels you schedule in slashloop show up here, ready to post."
-                    : "Reels you post from here show up in this list.")
+                    ? "Reels you schedule in slashloop for this day show up here, ready to post."
+                    : "Reels posted on this day show up here.")
             )
         }
+    }
+}
+
+/// The small day switcher: ‹ [date] › and a way back to today.
+struct DayBar: View {
+    @Binding var day: Date
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { shift(-1) } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Previous day")
+            DatePicker("Day", selection: Binding(get: { day }, set: { day = Calendar.current.startOfDay(for: $0) }), displayedComponents: .date)
+                .labelsHidden()
+                .datePickerStyle(.compact)
+            Button { shift(1) } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel("Next day")
+            Spacer()
+            if !Calendar.current.isDateInToday(day) {
+                Button("Today") { withAnimation(.snappy) { day = Calendar.current.startOfDay(for: Date()) } }
+                    .font(.subheadline.weight(.semibold))
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.subheadline.weight(.semibold))
+    }
+
+    private func shift(_ days: Int) {
+        withAnimation(.snappy) { day = Calendar.current.date(byAdding: .day, value: days, to: day)! }
+    }
+}
+
+/// Pick a time for a draft that has none ahead of it.
+struct ScheduleSheet: View {
+    /// slashloop refuses times before the engine's next run.
+    static let lead: TimeInterval = 5 * 60
+
+    let group: PostGroup
+    var onSchedule: (Date) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var date: Date
+
+    init(group: PostGroup, onSchedule: @escaping (Date) -> Void) {
+        self.group = group
+        self.onSchedule = onSchedule
+        let soonest = Date().addingTimeInterval(15 * 60)
+        _date = State(initialValue: max(group.date ?? soonest, soonest))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Publish at", selection: $date, in: Date().addingTimeInterval(Self.lead)..., displayedComponents: [.date, .hourAndMinute])
+                        .datePickerStyle(.graphical)
+                } footer: {
+                    Text("Slashloop auto-publishes it then, unless you post it by hand and mark it posted first.")
+                }
+            }
+            .navigationTitle("Schedule")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Schedule") {
+                        onSchedule(date)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.large])
     }
 }
 

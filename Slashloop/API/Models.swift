@@ -39,6 +39,32 @@ struct PostGroup: Decodable, Identifiable, Hashable {
 
     /// Rows a manual post would cover: the Instagram ones when there are any.
     var instagramPosts: [Post] { posts.filter { $0.provider == "instagram" } }
+
+    /// Can be swiped between Draft and Scheduled.
+    var isDraft: Bool { state == .draft }
+    var isScheduled: Bool { state == .queued || state == .error }
+
+    /// The same group moved to `state` (and `date`), for optimistic updates.
+    func with(state: State, date: Date? = nil) -> PostGroup {
+        let rowState: String? = switch state {
+        case .draft: "DRAFT"
+        case .queued: "QUEUE"
+        case .postedManually: "MANUAL"
+        default: nil
+        }
+        return PostGroup(
+            groupId: groupId,
+            publishDate: date?.timeIntervalSince1970 ?? publishDate,
+            content: content,
+            media: media,
+            state: state,
+            posts: posts.map { post in
+                guard let rowState, post.isOpen else { return post }
+                return Post(id: post.id, provider: post.provider, account: post.account, state: rowState,
+                            releaseUrl: post.releaseUrl, error: post.error, needsReconnect: post.needsReconnect)
+            }
+        )
+    }
 }
 
 struct Media: Decodable, Hashable {

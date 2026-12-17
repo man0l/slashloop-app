@@ -52,6 +52,28 @@ struct SlashloopAPI {
         _ = try await send(request)
     }
 
+    /// Scheduled → draft: slashloop stops auto-publishing it (keeps its time).
+    func moveToDraft(groupId: String) async throws {
+        if session.isDemo { return DemoData.set(groupId, state: .draft) }
+        try await patch(groupId: groupId, ["state": "DRAFT"])
+    }
+
+    /// Draft → scheduled at `date`: slashloop auto-publishes it then unless it's marked posted.
+    func schedule(groupId: String, at date: Date) async throws {
+        if session.isDemo { return DemoData.set(groupId, state: .queued, date: date) }
+        try await patch(groupId: groupId, ["state": "QUEUE", "publishDate": Int(date.timeIntervalSince1970)])
+    }
+
+    private func patch(groupId: String, _ body: [String: Any]) async throws {
+        var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "id", value: groupId)]
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        _ = try await send(request)
+    }
+
     /// Ask slashloop to delete the account and all its data (done within 30 days).
     func deleteAccount() async throws {
         var request = URLRequest(url: AppConfig.apiBase.appending(path: "api/app/account"))

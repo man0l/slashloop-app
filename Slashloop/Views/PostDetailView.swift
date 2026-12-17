@@ -31,6 +31,19 @@ struct PostDetailView: View {
             .animation(.snappy, value: share.isRunning)
         }
         .background(Color(.systemGroupedBackground))
+        .overlay(alignment: .top) {
+            if captionCopied {
+                Label("Caption copied. Long-press the caption box in Instagram and tap Paste.", systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .padding(.horizontal)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: captionCopied)
         .navigationTitle(group.date.map { $0.formatted(.dateTime.weekday(.wide).hour().minute()) } ?? "Draft")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -108,9 +121,9 @@ struct PostDetailView: View {
                 Spacer()
                 Button {
                     ReelShare.copyCaption(group.content)
-                    captionCopied = true
+                    captionCopied = UIPasteboard.general.string == group.content
                     Task {
-                        try? await Task.sleep(for: .seconds(1.6))
+                        try? await Task.sleep(for: .seconds(2.5))
                         captionCopied = false
                     }
                 } label: {
@@ -118,6 +131,8 @@ struct PostDetailView: View {
                         .contentTransition(.symbolEffect(.replace))
                         .font(.subheadline.weight(.semibold))
                 }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
                 .disabled(group.content.isEmpty)
                 .sensoryFeedback(.success, trigger: captionCopied) { _, new in new }
             }

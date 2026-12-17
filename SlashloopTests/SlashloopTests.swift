@@ -145,3 +145,48 @@ final class DemoTests: XCTestCase {
         XCTAssertFalse(real.isDemo)
     }
 }
+
+@MainActor
+final class QueueTests: XCTestCase {
+    private var session: SessionStore!
+
+    override func setUp() async throws {
+        DemoData.reset()
+        session = SessionStore()
+        session.startDemo()
+    }
+
+    func testOpensOnTodayWithTodaysReels() async {
+        let model = QueueModel()
+        XCTAssertTrue(model.isToday)
+        await model.load(session)
+        let toPost = model.items(for: .toPost)
+        XCTAssertFalse(toPost.isEmpty)
+        for group in toPost + model.items(for: .posted) {
+            XCTAssertTrue(Calendar.current.isDateInToday(group.date!) || group.date! < Date(), group.groupId)
+        }
+        XCTAssertEqual(toPost.map(\.publishDate), toPost.map(\.publishDate).sorted())
+        XCTAssertFalse(toPost.contains { $0.groupId == "demo-5" }, "tomorrow's reel stays on tomorrow")
+
+        model.day = Calendar.current.date(byAdding: .day, value: 1, to: model.day)!
+        await model.load(session)
+        XCTAssertEqual(model.items(for: .toPost).map(\.groupId), ["demo-5"])
+    }
+
+    func testSwipesMoveReelsBetweenDraftAndScheduled() async throws {
+        let model = QueueModel()
+        await model.load(session)
+        let scheduled = try XCTUnwrap(model.items(for: .toPost).first(where: \.isScheduled))
+        await model.moveToDraft(scheduled, session: session)
+        XCTAssertTrue(model.items(for: .toPost).first { $0.groupId == scheduled.groupId }!.isDraft)
+
+        let at = Date().addingTimeInterval(3600)
+        let draft = model.items(for: .toPost).first { $0.groupId == scheduled.groupId }!
+        await model.schedule(draft, at: at, session: session)
+        let back = model.items(for: .toPost).first { $0.groupId == scheduled.groupId }!
+        XCTAssertTrue(back.isScheduled)
+        XCTAssertEqual(back.publishDate, at.timeIntervalSince1970, accuracy: 1)
+        XCTAssertTrue(back.posts.allSatisfy { $0.state == "QUEUE" })
+        XCTAssertNil(model.actionError)
+    }
+}

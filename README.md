@@ -18,6 +18,11 @@ If a video is longer than 60 s (Meta's Share to Reels limit), the app saves it a
 Instagram on it instead. If Instagram isn't installed, you get the iOS share sheet.
 **Share…** sends the video to any other app, such as TikTok or Edits, with the caption copied.
 
+The queue opens on **today** (plus anything still overdue). The small date bar switches days.
+Swipe a reel either way to move it between **Draft** (slashloop won't auto-publish it) and
+**Scheduled** (`PATCH /api/social/posts?id=<group>` with `{ state: "DRAFT" }` or
+`{ state: "QUEUE", publishDate }`); a draft without a time ahead asks for one.
+
 ## Signing in
 
 | Method | How |
