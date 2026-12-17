@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var confirmDelete = false
     @State private var deleting = false
     @State private var deleteError: String?
+    @AppStorage(AppTime.key) private var timeZone = ""
 
     var body: some View {
         NavigationStack {
@@ -19,6 +20,15 @@ struct SettingsView: View {
                             dismiss()
                         }
                     }
+                }
+                Section {
+                    NavigationLink {
+                        TimeZonePicker(selection: $timeZone)
+                    } label: {
+                        LabeledContent("Time zone", value: timeZone.isEmpty ? "This iPhone's" : AppTime.label(AppTime.zone(for: timeZone)))
+                    }
+                } footer: {
+                    Text("Days and post times show in this time zone. Pick the one your posts are planned for, like New York, if it isn't where you are.")
                 }
                 if !session.isDemo {
                     Section {
@@ -82,6 +92,61 @@ struct SettingsView: View {
                         }
                         dismiss()
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The time zone list: this iPhone's, the US ones, then every zone (searchable).
+struct TimeZonePicker: View {
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if search.isEmpty {
+                Section {
+                    row("", title: "This iPhone's time zone", detail: AppTime.label(.current))
+                }
+                Section("United States") {
+                    ForEach(AppTime.suggested, id: \.self) { id in
+                        row(id, title: AppTime.label(AppTime.zone(for: id)), detail: id)
+                    }
+                }
+            }
+            Section(search.isEmpty ? "All time zones" : "Results") {
+                ForEach(matches, id: \.self) { id in
+                    row(id, title: AppTime.label(AppTime.zone(for: id)), detail: id)
+                }
+            }
+        }
+        .searchable(text: $search, prompt: "City or region")
+        .navigationTitle("Time zone")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var matches: [String] {
+        let all = TimeZone.knownTimeZoneIdentifiers
+        guard !search.isEmpty else { return all }
+        let query = search.replacingOccurrences(of: " ", with: "_")
+        return all.filter { $0.localizedCaseInsensitiveContains(query) || $0.localizedCaseInsensitiveContains(search) }
+    }
+
+    private func row(_ id: String, title: String, detail: String) -> some View {
+        Button {
+            selection = id
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(.primary)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if selection == id {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold)
                 }
             }
         }

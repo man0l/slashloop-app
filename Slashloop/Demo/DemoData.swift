@@ -13,7 +13,7 @@ enum DemoData {
     private static var deleted: Set<String> = []
 
     static func calendar(now: Date = Date()) -> CalendarResponse {
-        let calendar = Calendar.current
+        let calendar = AppTime.calendar
         let today = calendar.startOfDay(for: now)
         func at(_ dayOffset: Int, _ hour: Int, _ minute: Int = 0) -> TimeInterval {
             let day = calendar.date(byAdding: .day, value: dayOffset, to: today)!

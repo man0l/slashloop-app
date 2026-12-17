@@ -1,12 +1,14 @@
 import AVKit
 import SwiftUI
 
+/// One reel, a page of `PostPager`.
 struct PostDetailView: View {
     let group: PostGroup
+    /// Whether this is the page on screen; the video stops when it isn't.
+    var isCurrent = true
     var onPosted: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dismiss) private var dismiss
     @State private var share = ReelShare()
     @State private var player: AVPlayer?
     @State private var captionCopied = false
@@ -44,14 +46,15 @@ struct PostDetailView: View {
             }
         }
         .animation(.snappy, value: captionCopied)
-        .navigationTitle(group.date.map { $0.formatted(.dateTime.weekday(.wide).hour().minute()) } ?? "Draft")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if player == nil, let url = group.video.flatMap({ URL(string: $0.url) }) {
                 player = AVPlayer(url: VideoCache.cached(url) ?? url)
             }
         }
         .onDisappear { player?.pause() }
+        .onChange(of: isCurrent) { _, current in
+            if !current { player?.pause() }
+        }
         .onChange(of: share.handoff) { _, handoff in
             switch handoff {
             case .reelsEditor, .instagramLibrary: awaitingReturn = true
@@ -68,10 +71,7 @@ struct PostDetailView: View {
             showMarkPosted = true
         }
         .sheet(isPresented: $showMarkPosted) {
-            MarkPostedSheet(group: group) {
-                onPosted()
-                dismiss()
-            }
+            MarkPostedSheet(group: group) { onPosted() }
             .presentationDetents([.medium, .large])
         }
         .sheet(item: $shareSheet, onDismiss: {
@@ -105,7 +105,7 @@ struct PostDetailView: View {
         let autoRows = group.posts.filter { $0.state == "QUEUE" }
         if group.state == .queued, !autoRows.isEmpty, let date = group.date {
             Label {
-                Text("Slashloop will auto-publish to \(autoRows.map { Provider.name($0.provider) }.joined(separator: ", ")) at \(date.formatted(date: .omitted, time: .shortened)) unless you mark it posted.")
+                Text("Slashloop will auto-publish to \(autoRows.map { Provider.name($0.provider) }.joined(separator: ", ")) at \(date.formatted(AppTime.dateTime.hour().minute())) unless you mark it posted.")
             } icon: {
                 Image(systemName: "info.circle.fill")
             }

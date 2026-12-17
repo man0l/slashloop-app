@@ -28,6 +28,8 @@ struct SlashloopApp: App {
 
 struct RootView: View {
     @Environment(SessionStore.self) private var session
+    /// Picked in Settings; date pickers and day boundaries follow it.
+    @AppStorage(AppTime.key) private var timeZone = ""
 
     var body: some View {
         ZStack {
@@ -40,6 +42,8 @@ struct RootView: View {
             }
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.9), value: session.isSignedIn)
+        .environment(\.timeZone, AppTime.zone(for: timeZone))
+        .environment(\.calendar, AppTime.calendar(in: AppTime.zone(for: timeZone)))
     }
 }
 

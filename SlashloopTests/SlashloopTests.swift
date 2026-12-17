@@ -163,12 +163,12 @@ final class QueueTests: XCTestCase {
         let toPost = model.items(for: .toPost)
         XCTAssertFalse(toPost.isEmpty)
         for group in toPost + model.items(for: .posted) {
-            XCTAssertTrue(Calendar.current.isDateInToday(group.date!) || group.date! < Date(), group.groupId)
+            XCTAssertTrue(AppTime.calendar.isDateInToday(group.date!) || group.date! < Date(), group.groupId)
         }
         XCTAssertEqual(toPost.map(\.publishDate), toPost.map(\.publishDate).sorted())
         XCTAssertFalse(toPost.contains { ["demo-5", "demo-7"].contains($0.groupId) }, "tomorrow's reels stay on tomorrow")
 
-        model.day = Calendar.current.date(byAdding: .day, value: 1, to: model.day)!
+        model.day = AppTime.calendar.date(byAdding: .day, value: 1, to: model.day)!
         await model.load(session)
         XCTAssertEqual(model.items(for: .toPost).map(\.groupId), ["demo-7", "demo-5"])
     }
@@ -190,6 +190,33 @@ final class QueueTests: XCTestCase {
         XCTAssertNil(model.actionError)
     }
 
+    func testAnOpenReelSwipesOnToOtherDays() async throws {
+        let model = QueueModel()
+        await model.load(session)
+        let pages = model.pages(for: .toPost)
+        XCTAssertEqual(pages.map(\.publishDate), pages.map(\.publishDate).sorted(), "soonest first")
+        XCTAssertTrue(Set(model.items(for: .toPost).map(\.groupId)).isSubset(of: Set(pages.map(\.groupId))))
+        XCTAssertTrue(Set(["demo-5", "demo-7"]).isSubset(of: Set(pages.map(\.groupId))), "tomorrow's reels follow today's")
+        XCTAssertTrue(pages.allSatisfy(\.isPending))
+
+        // The same reels whichever day the date bar is on.
+        model.day = AppTime.calendar.date(byAdding: .day, value: 1, to: model.day)!
+        await model.load(session)
+        XCTAssertEqual(model.pages(for: .toPost).map(\.groupId), pages.map(\.groupId))
+
+        let posted = model.pages(for: .posted)
+        XCTAssertEqual(Set(posted.map(\.groupId)), ["demo-4", "demo-8"])
+        XCTAssertEqual(posted.map(\.publishDate), posted.map(\.publishDate).sorted(by: >), "latest first")
+    }
+
+    func testTheOpenedReelIsAlwaysAPage() throws {
+        let groups = DemoData.calendar().groups
+        let start = try XCTUnwrap(groups.first)
+        let rest = Array(groups.dropFirst())
+        XCTAssertEqual(PostPager.pageList(rest, opening: start).first?.groupId, start.groupId)
+        XCTAssertEqual(PostPager.pageList(groups, opening: start).map(\.groupId), groups.map(\.groupId))
+    }
+
     func testDeletingSelectedReelsRemovesThemForGood() async {
         let model = QueueModel()
         await model.load(session)
@@ -203,5 +230,42 @@ final class QueueTests: XCTestCase {
         await model.load(session)
         XCTAssertFalse(model.groups.contains { picked.contains($0.groupId) }, "still gone after a reload")
         XCTAssertFalse(model.groups.isEmpty, "the rest stay")
+    }
+}
+
+@MainActor
+final class TimeZoneTests: XCTestCase {
+    override func tearDown() async throws {
+        UserDefaults.standard.removeObject(forKey: AppTime.key)
+    }
+
+    func testFallsBackToTheIPhonesZone() {
+        UserDefaults.standard.removeObject(forKey: AppTime.key)
+        XCTAssertEqual(AppTime.zone, .current)
+        XCTAssertEqual(AppTime.zone(for: ""), .current)
+        XCTAssertEqual(AppTime.zone(for: "Not/AZone"), .current)
+    }
+
+    func testDaysStartInThePickedZone() throws {
+        UserDefaults.standard.set("America/New_York", forKey: AppTime.key)
+        XCTAssertEqual(AppTime.zone.identifier, "America/New_York")
+        // 03:00 UTC on 18 Dec is still 22:00 on 17 Dec in New York.
+        let instant = Date(timeIntervalSince1970: 1_797_562_800) // 2026-12-18T03:00:00Z
+        XCTAssertEqual(AppTime.calendar.startOfDay(for: instant), Date(timeIntervalSince1970: 1_797_483_600)) // 2026-12-17T05:00:00Z
+        let sofia = AppTime.calendar(in: try XCTUnwrap(TimeZone(identifier: "Europe/Sofia")))
+        XCTAssertEqual(sofia.startOfDay(for: instant), Date(timeIntervalSince1970: 1_797_544_800)) // 2026-12-17T22:00:00Z
+
+        let hour = AppTime.dateTime.hour(.twoDigits(amPM: .omitted)).minute().locale(Locale(identifier: "en_GB"))
+        XCTAssertEqual(instant.formatted(hour), "22:00")
+        XCTAssertTrue(AppTime.label(AppTime.zone, at: instant).hasPrefix("New York"))
+    }
+
+    func testTheQueueOpensOnTodayInThePickedZone() {
+        // UTC+14: a different calendar day from the test runner for most of the day.
+        UserDefaults.standard.set("Pacific/Kiritimati", forKey: AppTime.key)
+        let model = QueueModel()
+        let kiritimati = AppTime.calendar(in: TimeZone(identifier: "Pacific/Kiritimati")!)
+        XCTAssertEqual(model.day, kiritimati.startOfDay(for: Date()))
+        XCTAssertTrue(model.isToday)
     }
 }

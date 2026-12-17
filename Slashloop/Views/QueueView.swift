@@ -20,20 +20,24 @@ final class QueueModel {
         var title = "Couldn't change the post"
         let message: String
     }
-    /// The day on screen (start of day).
-    var day = Calendar.current.startOfDay(for: Date())
+    /// The day on screen (start of day, in the app's time zone).
+    var day = AppTime.calendar.startOfDay(for: Date())
 
     /// Today also lists what's still overdue from the last few days.
     static let lookBack: TimeInterval = 3 * 86_400
+    /// An open reel swipes on to the reels of the days around `day`, so load those too.
+    static let pagesBefore = 14
+    static let pagesAfter = 30
 
-    var isToday: Bool { Calendar.current.isDateInToday(day) }
+    var isToday: Bool { AppTime.calendar.isDateInToday(day) }
 
     func load(_ session: SessionStore) async {
         do {
             let now = Date()
-            let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: day)!
-            let from = min(day, now - Self.lookBack)
-            let response = try await SlashloopAPI(session: session).posts(from: from, to: dayEnd)
+            let calendar = AppTime.calendar
+            let from = min(calendar.date(byAdding: .day, value: -Self.pagesBefore, to: day)!, now - Self.lookBack)
+            let to = calendar.date(byAdding: .day, value: Self.pagesAfter + 1, to: day)!
+            let response = try await SlashloopAPI(session: session).posts(from: from, to: to)
             var seen = Set<String>()
             let all = (response.groups + response.drafts).filter { seen.insert($0.groupId).inserted }
             withAnimation(.snappy) {
@@ -52,12 +56,12 @@ final class QueueModel {
     }
 
     func items(for filter: Filter) -> [PostGroup] {
-        let calendar = Calendar.current
+        let calendar = AppTime.calendar
         let todayStart = calendar.startOfDay(for: Date())
         func onDay(_ group: PostGroup) -> Bool {
             guard let date = group.date else { return false }
             if calendar.isDate(date, inSameDayAs: day) { return true }
-            return isToday && filter == .toPost && group.isPending && date < todayStart
+            return isToday && filter == .toPost && group.isPending && date < todayStart && date >= Date() - Self.lookBack
         }
         switch filter {
         case .toPost:
@@ -75,6 +79,24 @@ final class QueueModel {
     /// Every reel on screen under `filter`, what Select All picks.
     func listed(for filter: Filter) -> [PostGroup] {
         items(for: filter) + (filter == .toPost ? undatedDrafts : [])
+    }
+
+    /// What an open reel swipes through: the reels under `filter` on every loaded
+    /// day, not just `day`, in the list's order (to post: soonest first, drafts
+    /// without a time last; posted: latest first).
+    func pages(for filter: Filter) -> [PostGroup] {
+        switch filter {
+        case .toPost:
+            let since = min(day, Date() - Self.lookBack)
+            return groups.filter { $0.isPending && ($0.date ?? .distantPast) >= since }
+                .sorted { $0.publishDate < $1.publishDate } + undatedDrafts
+        case .posted:
+            return groups.filter(\.isDone).sorted { $0.publishDate > $1.publishDate }
+        }
+    }
+
+    func group(_ groupId: String) -> PostGroup? {
+        groups.first { $0.groupId == groupId }
     }
 
     /// Optimistic: a post marked as posted moves tabs right away.
@@ -150,6 +172,7 @@ struct QueueView: View {
     /// The ticked reels while selecting (tap and hold a reel to start); nil otherwise.
     @State private var selection: Set<String>?
     @State private var confirmingDelete = false
+    @AppStorage(AppTime.key) private var timeZone = ""
     @Namespace private var zoom
 
     var body: some View {
@@ -194,7 +217,7 @@ struct QueueView: View {
             .refreshable { await model.load(session) }
             .navigationTitle(title)
             .navigationDestination(for: PostGroup.self) { group in
-                PostDetailView(group: group) { model.markedPosted(group.groupId) }
+                PostPager(model: model, filter: filter, start: group)
                     .zoomTransition(id: group.groupId, in: zoom)
             }
             .toolbar {
@@ -236,6 +259,8 @@ struct QueueView: View {
             // Selecting belongs to one list; switching tab or day ends it.
             .onChange(of: filter) { selection = nil }
             .onChange(of: model.day) { selection = nil }
+            // A new time zone moves where days start: back to its today.
+            .onChange(of: timeZone) { model.day = AppTime.calendar.startOfDay(for: Date()) }
             .task(id: model.day) {
                 await model.load(session)
                 Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
@@ -258,7 +283,7 @@ struct QueueView: View {
         if let selection {
             return selection.isEmpty ? "Select Reels" : "\(selection.count) Selected"
         }
-        return model.isToday ? "Today" : model.day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        return model.isToday ? "Today" : model.day.formatted(AppTime.dateTime.weekday(.wide).day().month(.abbreviated))
     }
 
     private var selectedCount: Int { selection?.count ?? 0 }
@@ -373,14 +398,14 @@ struct DayBar: View {
         HStack(spacing: 6) {
             Button { shift(-1) } label: { Image(systemName: "chevron.left") }
                 .accessibilityLabel("Previous day")
-            DatePicker("Day", selection: Binding(get: { day }, set: { day = Calendar.current.startOfDay(for: $0) }), displayedComponents: .date)
+            DatePicker("Day", selection: Binding(get: { day }, set: { day = AppTime.calendar.startOfDay(for: $0) }), displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.compact)
             Button { shift(1) } label: { Image(systemName: "chevron.right") }
                 .accessibilityLabel("Next day")
             Spacer()
-            if !Calendar.current.isDateInToday(day) {
-                Button("Today") { withAnimation(.snappy) { day = Calendar.current.startOfDay(for: Date()) } }
+            if !AppTime.calendar.isDateInToday(day) {
+                Button("Today") { withAnimation(.snappy) { day = AppTime.calendar.startOfDay(for: Date()) } }
                     .font(.subheadline.weight(.semibold))
             }
         }
@@ -389,7 +414,7 @@ struct DayBar: View {
     }
 
     private func shift(_ days: Int) {
-        withAnimation(.snappy) { day = Calendar.current.date(byAdding: .day, value: days, to: day)! }
+        withAnimation(.snappy) { day = AppTime.calendar.date(byAdding: .day, value: days, to: day)! }
     }
 }
 
@@ -418,7 +443,7 @@ struct ScheduleSheet: View {
                     DatePicker("Publish at", selection: $date, in: Date().addingTimeInterval(Self.lead)..., displayedComponents: [.date, .hourAndMinute])
                         .datePickerStyle(.graphical)
                 } footer: {
-                    Text("Slashloop auto-publishes it then, unless you post it by hand and mark it posted first.")
+                    Text("Times are in \(AppTime.label(AppTime.zone)). Slashloop auto-publishes it then, unless you post it by hand and mark it posted first.")
                 }
             }
             .navigationTitle("Schedule")
@@ -475,7 +500,7 @@ struct ScheduleLabel: View {
         if let date = group.date {
             let overdue = group.isPending && date < Date()
             Label {
-                Text(date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+                Text(date, format: AppTime.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
                 + Text(overdue ? " · overdue" : "")
             } icon: {
                 Image(systemName: overdue ? "exclamationmark.circle.fill" : "clock")
