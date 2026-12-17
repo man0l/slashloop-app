@@ -1,0 +1,66 @@
+name: Slashloop
+options:
+  bundleIdPrefix: dev.slashloop
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Set your Apple team here (or in Xcode > Signing & Capabilities).
+    DEVELOPMENT_TEAM: ""
+targets:
+  Slashloop:
+    type: application
+    platform: iOS
+    sources:
+      - path: Slashloop
+    info:
+      path: Slashloop/Info.plist
+      properties:
+        CFBundleDisplayName: Slashloop
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen:
+          UIColorName: AccentColor
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        ITSAppUsesNonExemptEncryption: false
+        # slashloop://pair?code=… — the QR from slashloop and the web sign-in handoff.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.slashloop.app
+            CFBundleURLSchemes:
+              - slashloop
+        LSApplicationQueriesSchemes:
+          - instagram-reels
+          - instagram
+        NSPhotoLibraryAddUsageDescription: Saves your reel to Photos so you can post it.
+        NSCameraUsageDescription: Scans the sign-in QR code shown on slashloop.
+        # Where the app talks to Slashloop (overridable in Settings for testing).
+        SlashloopAPIBase: https://mcp.slashloop.dev
+        # Meta app id required by Instagram "Share to Reels" (pasteboard appID).
+        FacebookAppID: "1817307489408008"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.slashloop.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_PREVIEWS: YES
+    scheme:
+      testTargets:
+        - SlashloopTests
+  SlashloopTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SlashloopTests
+    dependencies:
+      - target: Slashloop
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES

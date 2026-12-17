@@ -1,0 +1,40 @@
+name: iOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build and test on the simulator
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")]
+          print(phones[-1]["udid"])')
+          echo "Simulator: $UDID"
+          xcodebuild test \
+            -project Slashloop.xcodeproj \
+            -scheme Slashloop \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee xcodebuild.log | grep -E '(error|warning: .*Slashloop/|Test Case|Executed|BUILD|TEST)' || (tail -80 xcodebuild.log; exit 1)
+
+      - name: Upload the generated Xcode project
+        uses: actions/upload-artifact@v4
+        with:
+          name: Slashloop.xcodeproj
+          path: Slashloop.xcodeproj

@@ -1,0 +1,103 @@
+import Foundation
+
+/// GET /api/social/posts — `{ groups, drafts }` (slashloop src/social/posting.ts CalendarGroup).
+struct CalendarResponse: Decodable {
+    let groups: [PostGroup]
+    let drafts: [PostGroup]
+}
+
+/// One submission: the same caption + media going to one or more accounts.
+struct PostGroup: Decodable, Identifiable, Hashable {
+    let groupId: String
+    /// Epoch seconds; 0 for an undated draft.
+    let publishDate: TimeInterval
+    let content: String
+    let media: [Media]
+    let state: State
+    let posts: [Post]
+
+    var id: String { groupId }
+
+    enum State: String, Decodable {
+        case queued, processing, published, error, draft, scrubbing
+        case postedManually = "posted_manually"
+        case unknown
+
+        init(from decoder: Decoder) throws {
+            self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    var date: Date? { publishDate > 0 ? Date(timeIntervalSince1970: publishDate) : nil }
+    var video: Media? { media.first(where: \.isVideo) }
+    var cover: URL? { (video?.thumbnail ?? media.first(where: { !$0.isVideo })?.url).flatMap(URL.init(string:)) }
+    var providers: [String] { Array(Set(posts.map(\.provider))).sorted() }
+
+    /// Still waiting to go out — what you'd post by hand.
+    var isPending: Bool { [.queued, .error, .draft].contains(state) }
+    var isDone: Bool { [.published, .postedManually].contains(state) }
+
+    /// Rows a manual post would cover: the Instagram ones when there are any.
+    var instagramPosts: [Post] { posts.filter { $0.provider == "instagram" } }
+}
+
+struct Media: Decodable, Hashable {
+    let type: String?
+    let url: String
+    let thumbnail: String?
+    let alt: String?
+
+    var isVideo: Bool {
+        if let type { return type == "video" }
+        return ["mp4", "mov", "m4v", "webm"].contains(URL(string: url)?.pathExtension.lowercased() ?? "")
+    }
+}
+
+struct Post: Decodable, Hashable, Identifiable {
+    let id: String
+    let provider: String
+    let account: Account
+    let state: String
+    let releaseUrl: String?
+    let error: String?
+    let needsReconnect: Bool?
+
+    struct Account: Decodable, Hashable {
+        let id: String
+        let name: String?
+        let profile: String?
+        let picture: String?
+    }
+
+    var isOpen: Bool { ["QUEUE", "ERROR", "DRAFT", "SCRUB"].contains(state) }
+    var label: String {
+        let handle = account.profile.map { "@\($0)" } ?? account.name ?? "account"
+        return "\(Provider.name(provider)) · \(handle)"
+    }
+}
+
+enum Provider {
+    static func name(_ id: String) -> String {
+        switch id {
+        case "instagram": return "Instagram"
+        case "tiktok": return "TikTok"
+        case "youtube": return "YouTube"
+        case "threads": return "Threads"
+        case "facebook": return "Facebook"
+        case "pinterest": return "Pinterest"
+        default: return id.capitalized
+        }
+    }
+
+    static func symbol(_ id: String) -> String {
+        switch id {
+        case "instagram": return "camera.circle.fill"
+        case "tiktok": return "music.note"
+        case "youtube": return "play.rectangle.fill"
+        case "threads": return "at.circle.fill"
+        case "facebook": return "f.circle.fill"
+        case "pinterest": return "pin.circle.fill"
+        default: return "circle.fill"
+        }
+    }
+}

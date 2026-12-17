@@ -1,0 +1,78 @@
+# Slashloop for iPhone
+
+Post the reels you scheduled in slashloop from your phone, by hand. Posting from the
+Instagram app lets you add trending audio, which auto-publishing can't do.
+
+One tap on **Post to Instagram Reels** does this:
+
+1. Downloads the video and saves it to Photos.
+2. Copies the caption. Instagram won't let an app fill in the caption, so you paste it.
+3. Opens Instagram's Reels editor with the video already loaded ("Share to Reels").
+
+In Instagram you add audio, long-press the caption box, tap **Paste**, and post. When
+you come back, the app asks **Did you post it?** Tap **Mark posted**, optionally with
+the reel's link. That flips the post to *posted manually* in slashloop, so the scheduler
+won't also auto-publish it.
+
+If a video is longer than 60 s (Meta's Share to Reels limit), the app saves it and opens
+Instagram on it instead. If Instagram isn't installed, you get the iOS share sheet.
+**Share…** sends the video to any other app, such as TikTok or Edits, with the caption copied.
+
+## Signing in
+
+| Method | How |
+|---|---|
+| **Continue with Google** | Opens slashloop's sign-in in the system browser sheet and returns to the app. **More sign-in options** offers GitHub and email on the same page. |
+| **Scan QR code** | On a computer signed in to slashloop, open `https://mcp.slashloop.dev/app/pair` and scan the code with the app. The iOS Camera app works too, since the code is a `slashloop://pair?code=…` link. |
+| **Email + password** | Signs in to your slashloop (Supabase) account directly. |
+
+All three paths end with the same Supabase session the slashloop web app uses. The
+session is stored in the Keychain and refreshed automatically.
+
+### Server side
+
+The QR and browser sign-in use these endpoints in the `slashloop` repo (`api/app-pair.ts`):
+
+- `GET /api/app/config` returns the public Supabase URL and anon key.
+- `POST /api/app/pair` takes a Supabase Bearer token and returns a 2-minute code. When the app
+  starts the sign-in, the code is bound to the app's PKCE challenge.
+- `POST /api/app/pair/redeem` takes `{ code, verifier? }` and returns a Supabase session for that user.
+- `/app/pair` is the page that shows the QR code (or, with `?mode=app`, hands the code back to the app).
+
+Posts come from `GET /api/social/posts`. Marking a post as posted is `PATCH /api/social/posts?id=<group>`
+with `{ state: "MANUAL", postId?, releaseUrl? }`.
+
+## Build
+
+Requirements: Xcode 16+, iOS 17+, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```sh
+brew install xcodegen
+xcodegen generate
+open Slashloop.xcodeproj
+```
+
+Set your team under *Signing & Capabilities* (or `DEVELOPMENT_TEAM` in `project.yml`), then
+run on a device. Photos, the camera and Instagram don't work in the simulator.
+
+### Configuration (`project.yml` → Info.plist)
+
+| Key | Default | What |
+|---|---|---|
+| `SlashloopAPIBase` | `https://mcp.slashloop.dev` | slashloop server. Can be changed in Settings for testing. |
+| `FacebookAppID` | `1817307489408008` | Meta app id sent to Instagram's Share to Reels. The Meta app must be **Live**. |
+
+CI (`.github/workflows/ios.yml`) generates the project, builds it, and runs the unit tests on an
+iPhone simulator for every push.
+
+## Layout
+
+```
+Slashloop/
+  App/      entry point, config
+  Auth/     Supabase session, Keychain, QR/PKCE pairing, web sign-in
+  API/      scheduler feed + "mark posted"
+  Share/    video cache, Save → Copy caption → Open Instagram Reels
+  Views/    login, QR scanner, queue, post detail, mark-posted sheet, settings
+SlashloopTests/
+```

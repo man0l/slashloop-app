@@ -1,0 +1,40 @@
+import SwiftUI
+
+@main
+struct SlashloopApp: App {
+    @State private var session = SessionStore()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(session)
+                .tint(.brand)
+                // slashloop://pair?code=… scanned with the iOS Camera app.
+                .onOpenURL { url in
+                    Task { await session.handle(url: url) }
+                }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        ZStack {
+            if session.isSignedIn {
+                QueueView()
+                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
+            } else {
+                LoginView()
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(.spring(response: 0.45, dampingFraction: 0.9), value: session.isSignedIn)
+    }
+}
+
+extension Color {
+    /// slashloop orange (#FF4D00).
+    static let brand = Color(red: 1.0, green: 0.302, blue: 0.0)
+}

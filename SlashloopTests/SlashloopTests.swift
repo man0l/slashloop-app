@@ -1,0 +1,113 @@
+import XCTest
+@testable import Slashloop
+
+final class PairLinkTests: XCTestCase {
+    private let code = "eyJzIjoidSJ9." + String(repeating: "ab", count: 32)
+
+    func testReadsTheQRLink() {
+        XCTAssertEqual(PairLink.code(from: "slashloop://pair?code=\(code)"), code)
+        XCTAssertEqual(PairLink.code(from: URL(string: "slashloop://pair?code=\(code)")!), code)
+    }
+
+    func testAcceptsABareCode() {
+        XCTAssertEqual(PairLink.code(from: "  \(code)\n"), code)
+    }
+
+    func testIgnoresAnythingElse() {
+        XCTAssertNil(PairLink.code(from: "https://example.com/?code=\(code)"))
+        XCTAssertNil(PairLink.code(from: "slashloop://other?code=\(code)"))
+        XCTAssertNil(PairLink.code(from: "slashloop://pair"))
+        XCTAssertNil(PairLink.code(from: "hello"))
+    }
+}
+
+final class PKCETests: XCTestCase {
+    func testRFC7636Vector() {
+        let pkce = PKCE(verifier: "dBjftJeZ4CVP-mJ92K9eTAo7yRRXfoMQ-6bclvIvmAE")
+        XCTAssertEqual(pkce.challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    }
+
+    func testRandomVerifierIsServerShaped() {
+        let pkce = PKCE()
+        // The server takes exactly a 43-char base64url S256 challenge.
+        XCTAssertEqual(pkce.challenge.count, 43)
+        XCTAssertNil(pkce.challenge.range(of: "[^A-Za-z0-9_-]", options: .regularExpression))
+        XCTAssertNotEqual(PKCE().verifier, pkce.verifier)
+    }
+}
+
+final class ModelTests: XCTestCase {
+    func testDecodesTheCalendarFeed() throws {
+        let json = """
+        {"groups":[{"groupId":"g1","publishDate":1900000000,"content":"Hook line\\n#tag",
+          "media":[{"type":"video","url":"https://cdn.test/a.mp4","thumbnail":"https://cdn.test/a.jpg"}],
+          "state":"queued",
+          "posts":[{"id":"p1","provider":"instagram","account":{"id":"i1","name":"Axend","profile":"axend","picture":null,"lane":null},
+                    "state":"QUEUE","releaseUrl":null,"error":null,"trialReel":true,
+                    "metrics":{"views":1,"syncedAt":1}},
+                   {"id":"p2","provider":"tiktok","account":{"id":"t1","name":null,"profile":null,"picture":null,"lane":"a"},
+                    "state":"QUEUE","releaseUrl":null,"error":null}]}],
+         "drafts":[{"groupId":"g2","publishDate":0,"content":"","media":[{"type":"image","url":"https://cdn.test/b.jpg"}],
+                    "state":"something_new","posts":[]}]}
+        """
+        let feed = try JSONDecoder().decode(CalendarResponse.self, from: Data(json.utf8))
+        let group = try XCTUnwrap(feed.groups.first)
+        XCTAssertEqual(group.state, .queued)
+        XCTAssertTrue(group.isPending)
+        XCTAssertEqual(group.video?.url, "https://cdn.test/a.mp4")
+        XCTAssertEqual(group.cover, URL(string: "https://cdn.test/a.jpg"))
+        XCTAssertEqual(group.providers, ["instagram", "tiktok"])
+        XCTAssertEqual(group.instagramPosts.map(\.id), ["p1"])
+        XCTAssertEqual(group.posts.first?.label, "Instagram · @axend")
+
+        let draft = try XCTUnwrap(feed.drafts.first)
+        XCTAssertNil(draft.date)
+        XCTAssertNil(draft.video)
+        XCTAssertEqual(draft.state, .unknown)
+    }
+
+    func testMediaWithoutATypeFallsBackToTheExtension() {
+        XCTAssertTrue(Media(type: nil, url: "https://x.test/v.MP4", thumbnail: nil, alt: nil).isVideo)
+        XCTAssertFalse(Media(type: nil, url: "https://x.test/v.png", thumbnail: nil, alt: nil).isVideo)
+    }
+
+    func testTokenResponseBecomesASession() throws {
+        let json = #"{"access_token":"a","refresh_token":"r","expires_in":3600,"user":{"id":"u","email":"e@x.test"}}"#
+        let now = Date(timeIntervalSince1970: 1_000)
+        let session = try JSONDecoder().decode(TokenResponse.self, from: Data(json.utf8)).session(now: now)
+        XCTAssertEqual(session.expiresAt, Date(timeIntervalSince1970: 4_600))
+        XCTAssertEqual(session.userID, "u")
+        XCTAssertEqual(session.email, "e@x.test")
+    }
+
+    func testRefreshesAMinuteEarly() {
+        var session = AuthSession(accessToken: "a", refreshToken: "r", expiresAt: Date().addingTimeInterval(30), userID: "u", email: nil)
+        XCTAssertTrue(session.needsRefresh)
+        session.expiresAt = Date().addingTimeInterval(600)
+        XCTAssertFalse(session.needsRefresh)
+    }
+}
+
+final class LinkRoutingTests: XCTestCase {
+    func testMatchesTheLinkToItsPlatform() {
+        XCTAssertTrue(LinkRouting.matches("https://www.instagram.com/reel/abc/", provider: "instagram"))
+        XCTAssertTrue(LinkRouting.matches("instagram.com/reel/abc", provider: "instagram"))
+        XCTAssertTrue(LinkRouting.matches("https://youtu.be/abc", provider: "youtube"))
+        XCTAssertFalse(LinkRouting.matches("https://www.instagram.com/reel/abc/", provider: "tiktok"))
+        XCTAssertFalse(LinkRouting.matches("https://notinstagram.com/x", provider: "instagram"))
+    }
+}
+
+@MainActor
+final class ReelShareTests: XCTestCase {
+    func testReelsSharingWindowMatchesMeta() {
+        XCTAssertTrue(ReelShare.reelsDuration.contains(3))
+        XCTAssertTrue(ReelShare.reelsDuration.contains(60))
+        XCTAssertFalse(ReelShare.reelsDuration.contains(90))
+    }
+
+    func testCacheFileKeepsAVideoExtension() {
+        XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/a.mov")!).pathExtension, "mov")
+        XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/stream?id=1")!).pathExtension, "mp4")
+    }
+}
