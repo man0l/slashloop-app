@@ -23,7 +23,7 @@ final class PairLinkTests: XCTestCase {
 
 final class PKCETests: XCTestCase {
     func testRFC7636Vector() {
-        let pkce = PKCE(verifier: "dBjftJeZ4CVP-mJ92K9eTAo7yRRXfoMQ-6bclvIvmAE")
+        let pkce = PKCE(verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
         XCTAssertEqual(pkce.challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
     }
 
