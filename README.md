@@ -22,6 +22,9 @@ The queue opens on **today** (plus anything still overdue). The small date bar s
 Swipe a reel either way to move it between **Draft** (slashloop won't auto-publish it) and
 **Scheduled** (`PATCH /api/social/posts?id=<group>` with `{ state: "DRAFT" }` or
 `{ state: "QUEUE", publishDate }`); a draft without a time ahead asks for one.
+Tap and hold a reel to start selecting, tap more (or **Select All**), then **Delete** removes
+them from slashloop for good (`DELETE /api/social/posts?id=<group>`; a post publishing right
+now stays).
 
 ## Signing in
 

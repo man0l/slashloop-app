@@ -1,7 +1,7 @@
 import Foundation
 
 /// Launch arguments the App Store screenshot run uses (.github/workflows/screenshots.yml):
-/// `-demo YES` signs into the sample reels, `-demoScreen detail|posted` opens a screen.
+/// `-demo YES` signs into the sample reels, `-demoScreen detail|posted|select` opens a screen.
 @MainActor
 enum Screenshots {
     static var screen: String? { UserDefaults.standard.string(forKey: "demoScreen") }
@@ -10,7 +10,7 @@ enum Screenshots {
     private static var opened = false
 
     /// Opens the requested screen once, after the first load.
-    static func open(model: QueueModel, filter: inout QueueModel.Filter, path: inout [PostGroup]) {
+    static func open(model: QueueModel, filter: inout QueueModel.Filter, path: inout [PostGroup], selection: inout Set<String>?) {
         guard !opened else { return }
         opened = true
         switch screen {
@@ -18,6 +18,8 @@ enum Screenshots {
             if let first = model.items(for: .toPost).first { path = [first] }
         case "posted":
             filter = .posted
+        case "select":
+            selection = Set(model.items(for: .toPost).prefix(2).map(\.groupId))
         default:
             break
         }

@@ -62,6 +62,8 @@ jobs:
           shot 2-queue -demo YES -demoScreen queue
           shot 3-detail -demo YES -demoScreen detail
           shot 4-posted -demo YES -demoScreen posted
+          # Not for the store: shows tap-and-hold selection for review.
+          shot x-select -demo YES -demoScreen select
           shot 1-sign-in
           xcrun simctl ui "$UDID" appearance dark
           shot 5-queue-dark -demo YES -demoScreen queue

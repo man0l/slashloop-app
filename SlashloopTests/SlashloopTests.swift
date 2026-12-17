@@ -189,4 +189,19 @@ final class QueueTests: XCTestCase {
         XCTAssertTrue(back.posts.allSatisfy { $0.state == "QUEUE" })
         XCTAssertNil(model.actionError)
     }
+
+    func testDeletingSelectedReelsRemovesThemForGood() async {
+        let model = QueueModel()
+        await model.load(session)
+        let picked = Set(model.listed(for: .toPost).prefix(2).map(\.groupId))
+        XCTAssertEqual(picked.count, 2)
+
+        await model.delete(picked, session: session)
+        XCTAssertNil(model.actionError)
+        XCTAssertFalse(model.groups.contains { picked.contains($0.groupId) })
+
+        await model.load(session)
+        XCTAssertFalse(model.groups.contains { picked.contains($0.groupId) }, "still gone after a reload")
+        XCTAssertFalse(model.groups.isEmpty, "the rest stay")
+    }
 }

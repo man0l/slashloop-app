@@ -7,6 +7,8 @@ import Foundation
 enum DemoData {
     /// Changes made during this demo run (swipes, "Mark posted").
     private static var overrides: [String: (state: PostGroup.State, date: Date?)] = [:]
+    /// Reels deleted during this demo run.
+    private static var deleted: Set<String> = []
 
     static func calendar(now: Date = Date()) -> CalendarResponse {
         let calendar = Calendar.current
@@ -40,6 +42,7 @@ enum DemoData {
             guard let index = groups.firstIndex(where: { $0.groupId == id }) else { continue }
             groups[index] = groups[index].with(state: change.state, date: change.date)
         }
+        groups.removeAll { deleted.contains($0.groupId) }
         return CalendarResponse(groups: groups, drafts: [])
     }
 
@@ -51,8 +54,13 @@ enum DemoData {
         set(groupId, state: .postedManually)
     }
 
+    static func delete(_ groupId: String) {
+        deleted.insert(groupId)
+    }
+
     static func reset() {
         overrides = [:]
+        deleted = []
     }
 
     private static func group(_ id: String, reel: Int, date: TimeInterval, caption: String, providers: [String],

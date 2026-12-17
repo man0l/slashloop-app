@@ -13,8 +13,13 @@ final class QueueModel {
     private(set) var groups: [PostGroup] = []
     private(set) var loaded = false
     var errorMessage: String?
-    /// A swipe that didn't go through.
-    var actionError: String?
+    /// A swipe or delete that didn't go through.
+    var actionError: ActionError?
+
+    struct ActionError {
+        var title = "Couldn't change the post"
+        let message: String
+    }
     /// The day on screen (start of day).
     var day = Calendar.current.startOfDay(for: Date())
 
@@ -67,6 +72,11 @@ final class QueueModel {
         groups.filter { $0.isPending && $0.date == nil }.sorted { $0.groupId < $1.groupId }
     }
 
+    /// Every reel on screen under `filter`, what Select All picks.
+    func listed(for filter: Filter) -> [PostGroup] {
+        items(for: filter) + (filter == .toPost ? undatedDrafts : [])
+    }
+
     /// Optimistic: a post marked as posted moves tabs right away.
     func markedPosted(_ groupId: String) {
         replace(groupId) { $0.with(state: .postedManually) }
@@ -86,13 +96,42 @@ final class QueueModel {
         }
     }
 
+    /// Tap and hold → Delete: removes the groups from slashloop for good, all at once.
+    /// Anything that didn't go (say, a post publishing right now) comes back on reload.
+    func delete(_ groupIds: Set<String>, session: SessionStore) async {
+        guard !groupIds.isEmpty else { return }
+        withAnimation(.snappy) { groups.removeAll { groupIds.contains($0.groupId) } }
+        let api = SlashloopAPI(session: session)
+        let failures = await withTaskGroup(of: Error?.self) { tasks in
+            for groupId in groupIds {
+                tasks.addTask { @MainActor in
+                    do {
+                        try await api.delete(groupId: groupId)
+                        return nil
+                    } catch {
+                        return error
+                    }
+                }
+            }
+            var failures: [Error] = []
+            for await case let error? in tasks { failures.append(error) }
+            return failures
+        }
+        guard let first = failures.first else { return }
+        actionError = ActionError(
+            title: failures.count == groupIds.count ? "Couldn't delete" : "\(failures.count) of \(groupIds.count) weren't deleted",
+            message: first.localizedDescription
+        )
+        await load(session)
+    }
+
     private func change(_ group: PostGroup, to updated: PostGroup, _ write: () async throws -> Void) async {
         replace(group.groupId) { _ in updated }
         do {
             try await write()
         } catch {
             replace(group.groupId) { _ in group }
-            actionError = error.localizedDescription
+            actionError = ActionError(message: error.localizedDescription)
         }
     }
 
@@ -108,6 +147,9 @@ struct QueueView: View {
     @State private var filter: QueueModel.Filter = .toPost
     @State private var path: [PostGroup] = []
     @State private var scheduling: PostGroup?
+    /// The ticked reels while selecting (tap and hold a reel to start); nil otherwise.
+    @State private var selection: Set<String>?
+    @State private var confirmingDelete = false
     @Namespace private var zoom
 
     var body: some View {
@@ -150,17 +192,53 @@ struct QueueView: View {
             .animation(.snappy, value: filter)
             .overlay { emptyState }
             .refreshable { await model.load(session) }
-            .navigationTitle(model.isToday ? "Today" : model.day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
+            .navigationTitle(title)
             .navigationDestination(for: PostGroup.self) { group in
                 PostDetailView(group: group) { model.markedPosted(group.groupId) }
                     .zoomTransition(id: group.groupId, in: zoom)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
+                if let selection {
+                    let listed = Set(model.listed(for: filter).map(\.groupId))
+                    let allSelected = !listed.isEmpty && listed.isSubset(of: selection)
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(allSelected ? "Deselect All" : "Select All") {
+                            withAnimation(.snappy) { self.selection = allSelected ? [] : listed }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { withAnimation(.snappy) { self.selection = nil } }
+                            .fontWeight(.semibold)
+                    }
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(role: .destructive) {
+                            confirmingDelete = true
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .tint(.red)
+                        .disabled(selection.isEmpty)
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) { AccountMenu() }
+                }
             }
+            .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button(selectedCount == 1 ? "Delete Post" : "Delete \(selectedCount) Posts", role: .destructive) {
+                    let ids = selection ?? []
+                    withAnimation(.snappy) { selection = nil }
+                    Task { await model.delete(ids, session: session) }
+                }
+            } message: {
+                Text("They're deleted from slashloop for good, on every account, so they won't publish. Anything already on Instagram stays there. You can't undo this.")
+            }
+            // Selecting belongs to one list; switching tab or day ends it.
+            .onChange(of: filter) { selection = nil }
+            .onChange(of: model.day) { selection = nil }
             .task(id: model.day) {
                 await model.load(session)
-                Screenshots.open(model: model, filter: &filter, path: &path)
+                Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
             }
             .onAppear { VideoCache.prune() }
             .sheet(item: $scheduling) { group in
@@ -168,22 +246,75 @@ struct QueueView: View {
                     Task { await model.schedule(group, at: date, session: session) }
                 }
             }
-            .alert("Couldn't change the post", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
+            .alert(model.actionError?.title ?? "", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(model.actionError ?? "")
+                Text(model.actionError?.message ?? "")
             }
         }
     }
 
+    private var title: String {
+        if let selection {
+            return selection.isEmpty ? "Select Reels" : "\(selection.count) Selected"
+        }
+        return model.isToday ? "Today" : model.day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+    }
+
+    private var selectedCount: Int { selection?.count ?? 0 }
+
+    private var deleteTitle: String {
+        selectedCount == 1 ? "Delete this post?" : "Delete \(selectedCount) posts?"
+    }
+
     private func row(_ group: PostGroup) -> some View {
-        NavigationLink(value: group) {
+        let isSelected = selection?.contains(group.groupId) == true
+        return HStack(spacing: 12) {
+            if selection != nil {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
             PostRow(group: group)
                 .zoomSource(id: group.groupId, in: zoom)
+            Spacer(minLength: 0)
+            if selection == nil {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
-        // Swipe either way to switch between Draft and Scheduled.
-        .swipeActions(edge: .leading, allowsFullSwipe: true) { draftToggle(group) }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) { draftToggle(group) }
+        .contentShape(Rectangle())
+        // Tap opens the reel, or ticks it while selecting. Tap and hold starts selecting.
+        // (The tap gesture goes first so the long press doesn't block scrolling.)
+        .onTapGesture {
+            if selection != nil {
+                toggle(group)
+            } else {
+                path.append(group)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) { startSelecting(group) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "Select") { startSelecting(group) }
+        .listRowBackground(isSelected ? Color.accentColor.opacity(0.12) : nil)
+        // Swipe either way to switch between Draft and Scheduled (not while selecting).
+        .swipeActions(edge: .leading, allowsFullSwipe: true) { if selection == nil { draftToggle(group) } }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) { if selection == nil { draftToggle(group) } }
+    }
+
+    private func startSelecting(_ group: PostGroup) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.snappy) { selection = (selection ?? []).union([group.groupId]) }
+    }
+
+    private func toggle(_ group: PostGroup) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.snappy) {
+            if selection?.remove(group.groupId) == nil { selection?.insert(group.groupId) }
+        }
     }
 
     @ViewBuilder

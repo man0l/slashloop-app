@@ -64,6 +64,17 @@ struct SlashloopAPI {
         try await patch(groupId: groupId, ["state": "QUEUE", "publishDate": Int(date.timeIntervalSince1970)])
     }
 
+    /// Delete a group for good: every row of it, on every account. A row that's
+    /// publishing right now stays, and slashloop answers 409 for it.
+    func delete(groupId: String) async throws {
+        if session.isDemo { return DemoData.delete(groupId) }
+        var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "id", value: groupId)]
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "DELETE"
+        _ = try await send(request)
+    }
+
     private func patch(groupId: String, _ body: [String: Any]) async throws {
         var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "id", value: groupId)]
