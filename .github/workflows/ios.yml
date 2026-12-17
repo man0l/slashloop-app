@@ -10,7 +10,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generate Xcode project
         run: |
@@ -34,7 +34,7 @@ jobs:
             | tee xcodebuild.log | grep -E '(error|warning: .*Slashloop/|Test Case|Executed|BUILD|TEST)' || (tail -80 xcodebuild.log; exit 1)
 
       - name: Upload the generated Xcode project
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: Slashloop.xcodeproj
           path: Slashloop.xcodeproj
