@@ -255,7 +255,7 @@ final class TimeZoneTests: XCTestCase {
         let sofia = AppTime.calendar(in: try XCTUnwrap(TimeZone(identifier: "Europe/Sofia")))
         XCTAssertEqual(sofia.startOfDay(for: instant), Date(timeIntervalSince1970: 1_797_544_800)) // 2026-12-17T22:00:00Z
 
-        let hour = AppTime.dateTime.hour(.twoDigits(amPM: .omitted)).minute().locale(Locale(identifier: "en_GB"))
+        let hour = AppTime.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB"))
         XCTAssertEqual(instant.formatted(hour), "22:00")
         XCTAssertTrue(AppTime.label(AppTime.zone, at: instant).hasPrefix("New York"))
     }
