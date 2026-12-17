@@ -7,7 +7,12 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    # Two runner images so one macOS capacity stall can't leave the build unverified.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -36,5 +41,5 @@ jobs:
       - name: Upload the generated Xcode project
         uses: actions/upload-artifact@v4
         with:
-          name: Slashloop.xcodeproj
+          name: Slashloop.xcodeproj-${{ matrix.os }}
           path: Slashloop.xcodeproj
