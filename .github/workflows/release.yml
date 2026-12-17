@@ -1,0 +1,50 @@
+name: Release archive
+
+# Builds an unsigned App Store archive of the app. The repo is public, so no
+# Apple signing material lives here: the .app is signed and uploaded to App
+# Store Connect outside CI with the team's distribution certificate.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  archive:
+    # App Store Connect only accepts builds made with the iOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild archive \
+            -project Slashloop.xcodeproj \
+            -scheme Slashloop \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/Slashloop.xcarchive \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild.log | grep -E '(error|ARCHIVE)' || (tail -80 xcodebuild.log; exit 1)
+
+      # tar keeps the executable bit, which upload-artifact's zip drops.
+      - name: Package the .app
+        run: |
+          tar -C build/Slashloop.xcarchive/Products/Applications -czf Slashloop-app.tar.gz Slashloop.app
+          /usr/libexec/PlistBuddy -c 'Print' build/Slashloop.xcarchive/Products/Applications/Slashloop.app/Info.plist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Slashloop-unsigned-${{ github.run_number }}
+          path: Slashloop-app.tar.gz
