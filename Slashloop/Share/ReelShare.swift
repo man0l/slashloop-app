@@ -20,9 +20,11 @@ enum ShareError: LocalizedError {
 }
 
 /// One tap: save the video to Photos, put the caption on the clipboard and
-/// open Instagram's Reels editor with the video loaded, so trending audio can
-/// still be added before posting. Instagram won't let an app fill in the
-/// caption; you long-press the caption box and tap Paste.
+/// hand the reel to the platform's app, so trending audio can still be added
+/// before posting. Instagram opens its Reels editor with the video loaded,
+/// YouTube takes it from the share sheet into its Shorts upload, and TikTok
+/// opens with the reel as the newest video in Upload. None of them let an
+/// app fill in the caption; you long-press the caption box and tap Paste.
 @MainActor
 @Observable
 final class ReelShare {
@@ -30,12 +32,12 @@ final class ReelShare {
         case download, save, caption, open
         var id: Int { rawValue }
 
-        var title: String {
+        func title(_ platform: Platform) -> String {
             switch self {
             case .download: return "Downloading video"
             case .save: return "Saving to Photos"
             case .caption: return "Copying caption"
-            case .open: return "Opening Instagram"
+            case .open: return "Opening \(platform.name)"
             }
         }
     }
@@ -46,14 +48,28 @@ final class ReelShare {
         case reelsEditor
         /// Instagram opened on the saved video (longer than Reels sharing allows).
         case instagramLibrary
-        /// Instagram isn't installed: the iOS share sheet.
-        case shareSheet(URL)
+        /// The app opened on its home screen; the reel is the newest video in Photos.
+        case app(Platform)
+        /// The share sheet with the video, to pick the platform's app in it (YouTube).
+        case shareSheet(URL, Platform)
+        /// The app isn't installed: the share sheet, with the video already in Photos.
+        case notInstalled(URL, Platform)
+
+        var file: URL? {
+            switch self {
+            case .shareSheet(let url, _), .notInstalled(let url, _): return url
+            default: return nil
+            }
+        }
     }
 
+    private(set) var platform: Platform = .instagram
     private(set) var current: Step?
     private(set) var finished: Set<Step> = []
     private(set) var downloadProgress: Double = 0
     private(set) var handoff: Handoff?
+    /// Bumps on every handoff, so a repeat of the same one is still seen.
+    private(set) var handoffCount = 0
     var errorMessage: String?
 
     var isRunning: Bool { current != nil }
@@ -70,8 +86,9 @@ final class ReelShare {
         errorMessage = nil
     }
 
-    func postToReels(_ group: PostGroup) async {
+    func post(_ group: PostGroup, to platform: Platform) async {
         reset()
+        self.platform = platform
         do {
             guard let remote = group.video.flatMap({ URL(string: $0.url) }) else { throw ShareError.noVideo }
 
@@ -82,7 +99,14 @@ final class ReelShare {
             }
             let assetID = try await step(.save) { try await self.saveToPhotos(file, groupId: group.groupId) }
             await step(.caption) { Self.copyCaption(group.content, ephemeral: false) }
-            handoff = try await step(.open) { try await self.openInstagram(file: file, caption: group.content, assetID: assetID) }
+            let handedOff = try await step(.open) { () async throws -> Handoff in
+                switch platform {
+                case .instagram: return try await self.openInstagram(file: file, caption: group.content, assetID: assetID)
+                case .youtube: return Self.isInstalled(.youtube) ? .shareSheet(file, .youtube) : .notInstalled(file, .youtube)
+                case .tiktok: return await Self.openApp(.tiktok) ? .app(.tiktok) : .notInstalled(file, .tiktok)
+                }
+            }
+            handOff(handedOff)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -104,6 +128,12 @@ final class ReelShare {
             errorMessage = error.localizedDescription
         }
         current = nil
+    }
+
+    /// The app on its home screen instead (e.g. YouTube isn't in the share sheet).
+    func openInstead(_ platform: Platform, caption: String) async {
+        Self.copyCaption(caption)
+        if await Self.openApp(platform) { handOff(.app(platform)) }
     }
 
     /// Plain caption on the clipboard (no expiry), e.g. back from Instagram.
@@ -145,6 +175,22 @@ final class ReelShare {
         return box.id
     }
 
+    private func handOff(_ value: Handoff) {
+        handoff = value
+        handoffCount += 1
+    }
+
+    private static func isInstalled(_ platform: Platform) -> Bool {
+        platform.appURLs.contains { UIApplication.shared.canOpenURL($0) }
+    }
+
+    private static func openApp(_ platform: Platform) async -> Bool {
+        for url in platform.appURLs where UIApplication.shared.canOpenURL(url) {
+            if await UIApplication.shared.open(url) { return true }
+        }
+        return false
+    }
+
     private func openInstagram(file: URL, caption: String, assetID: String?) async throws -> Handoff {
         let duration = (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0
         let app = UIApplication.shared
@@ -173,6 +219,6 @@ final class ReelShare {
            await app.open(library) {
             return .instagramLibrary
         }
-        return .shareSheet(file)
+        return .notInstalled(file, .instagram)
     }
 }

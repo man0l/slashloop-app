@@ -12,9 +12,15 @@ struct PostDetailView: View {
     @State private var share = ReelShare()
     @State private var player: AVPlayer?
     @State private var captionCopied = false
+    @State private var banner: String?
+    /// Handed off to another app; ask "Did you post it?" once back from it.
     @State private var awaitingReturn = false
+    @State private var leftApp = false
     @State private var showMarkPosted = false
     @State private var shareSheet: SharedFile?
+    @State private var shareCompleted = false
+    /// The platform last tapped (nil for Save/Share…), for "Did you post it?".
+    @State private var postedTo: Platform?
 
     var body: some View {
         ScrollView {
@@ -23,10 +29,11 @@ struct PostDetailView: View {
                 if group.isPending { autoPublishNote }
                 captionCard
                 if share.isRunning || !share.finished.isEmpty || share.errorMessage != nil {
-                    ShareProgress(share: share)
+                    ShareProgress(share: share, caption: group.content)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
-                actions
+                postButtons
+                moreActions
                 accounts
             }
             .padding()
@@ -34,8 +41,8 @@ struct PostDetailView: View {
         }
         .background(Color(.systemGroupedBackground))
         .overlay(alignment: .top) {
-            if captionCopied {
-                Label("Caption copied. Long-press the caption box in Instagram and tap Paste.", systemImage: "checkmark.circle.fill")
+            if let banner {
+                Label(banner, systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -45,7 +52,7 @@ struct PostDetailView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.snappy, value: captionCopied)
+        .animation(.snappy, value: banner)
         .onAppear {
             if player == nil, let url = group.video.flatMap({ URL(string: $0.url) }) {
                 player = AVPlayer(url: VideoCache.cached(url) ?? url)
@@ -55,32 +62,39 @@ struct PostDetailView: View {
         .onChange(of: isCurrent) { _, current in
             if !current { player?.pause() }
         }
-        .onChange(of: share.handoff) { _, handoff in
-            switch handoff {
-            case .reelsEditor, .instagramLibrary: awaitingReturn = true
-            case .shareSheet(let url): shareSheet = SharedFile(url: url)
-            case nil: break
+        .onChange(of: share.handoffCount) {
+            guard let handoff = share.handoff else { return }
+            awaitingReturn = true
+            leftApp = false
+            if let file = handoff.file { present(file) }
+            if case .shareSheet(_, let platform) = handoff {
+                flash("Caption copied. Tap \(platform.name) in the share sheet.")
             }
         }
-        // Back from Instagram: put the caption back as plain text (the
+        // Back from the app: put the caption back as plain text (Instagram's
         // handoff item expires) and ask whether it went out.
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, awaitingReturn else { return }
+            if phase == .background, awaitingReturn { leftApp = true }
+            guard phase == .active, leftApp else { return }
             awaitingReturn = false
+            leftApp = false
             ReelShare.copyCaption(group.content)
-            showMarkPosted = true
+            if shareSheet == nil { askIfPosted() } else { shareCompleted = true }
         }
         .sheet(isPresented: $showMarkPosted) {
-            MarkPostedSheet(group: group) { onPosted() }
+            MarkPostedSheet(group: group, platform: postedTo) { onPosted() }
             .presentationDetents([.medium, .large])
         }
         .sheet(item: $shareSheet, onDismiss: {
-            if group.isPending { showMarkPosted = true }
+            if shareCompleted { askIfPosted() }
         }) { file in
-            ActivityView(items: [file.url])
-                .presentationDetents([.medium, .large])
+            ActivityView(items: [file.url]) { completed in
+                shareCompleted = shareCompleted || completed
+                shareSheet = nil
+            }
+            .presentationDetents([.medium, .large])
         }
-        .sensoryFeedback(.success, trigger: share.handoff)
+        .sensoryFeedback(.success, trigger: share.handoffCount)
         .sensoryFeedback(.error, trigger: share.errorMessage)
     }
 
@@ -122,6 +136,7 @@ struct PostDetailView: View {
                 Button {
                     ReelShare.copyCaption(group.content)
                     captionCopied = UIPasteboard.general.string == group.content
+                    if captionCopied { flash("Caption copied. Long-press the caption box and tap Paste.") }
                     Task {
                         try? await Task.sleep(for: .seconds(2.5))
                         captionCopied = false
@@ -147,17 +162,31 @@ struct PostDetailView: View {
         .animation(.snappy, value: captionCopied)
     }
 
-    private var actions: some View {
-        VStack(spacing: 12) {
-            Button {
-                player?.pause()
-                Task { await share.postToReels(group) }
-            } label: {
-                Label("Post to Instagram Reels", systemImage: "paperplane.fill")
+    /// One button per platform; each saves, copies and hands the reel over.
+    private var postButtons: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Post to").font(.headline)
+            HStack(spacing: 10) {
+                ForEach(Platform.allCases) { platform in
+                    Button {
+                        post(to: platform)
+                    } label: {
+                        PlatformTile(platform: platform,
+                                     status: platform.status(in: group),
+                                     isRunning: share.isRunning && share.platform == platform)
+                    }
+                    .buttonStyle(TileButtonStyle())
+                }
             }
-            .buttonStyle(PrimaryButtonStyle())
             .disabled(share.isRunning || group.video == nil)
+            Text("Saves the video, copies the caption and opens the app, so you can add a sound before you post.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
 
+    private var moreActions: some View {
+        VStack(spacing: 12) {
             HStack(spacing: 12) {
                 Button {
                     Task { await share.saveOnly(group) }
@@ -174,9 +203,12 @@ struct PostDetailView: View {
             .disabled(share.isRunning)
 
             if group.isPending {
-                Button("I already posted it") { showMarkPosted = true }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.top, 4)
+                Button("I already posted it") {
+                    postedTo = nil
+                    showMarkPosted = true
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.top, 4)
             }
         }
     }
@@ -187,7 +219,7 @@ struct PostDetailView: View {
             ForEach(group.posts) { post in
                 HStack {
                     Image(systemName: Provider.symbol(post.provider))
-                        .foregroundStyle(post.provider == "instagram" ? Color.brand : .secondary)
+                        .foregroundStyle(Platform(rawValue: post.provider)?.tint ?? .secondary)
                     Text(post.label).font(.subheadline)
                     Spacer()
                     Text(post.state.capitalized)
@@ -200,19 +232,121 @@ struct PostDetailView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    /// Any app (TikTok, Edits, …): caption on the clipboard, video in the share sheet.
+    private func post(to platform: Platform) {
+        player?.pause()
+        postedTo = platform
+        Task { await share.post(group, to: platform) }
+    }
+
+    /// Any other app (Edits, CapCut, …): caption on the clipboard, video in the share sheet.
     private func shareElsewhere() async {
         guard let remote = group.video.flatMap({ URL(string: $0.url) }) else { return }
         ReelShare.copyCaption(group.content)
         if let file = try? await VideoCache.fetch(remote, progress: { _ in }) {
-            shareSheet = SharedFile(url: file)
+            postedTo = nil
+            present(file)
         }
+    }
+
+    private func present(_ file: URL) {
+        shareCompleted = false
+        shareSheet = SharedFile(url: file)
+    }
+
+    /// "Did you post it?", when there's something left to mark: for a
+    /// platform, only if the reel is scheduled there.
+    private func askIfPosted() {
+        let open = group.posts.filter(\.isOpen)
+        if let postedTo, !open.contains(where: { $0.provider == postedTo.rawValue }) { return }
+        if !open.isEmpty { showMarkPosted = true }
+    }
+
+    private func flash(_ text: String) {
+        banner = text
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if banner == text { banner = nil }
+        }
+    }
+}
+
+/// A platform's button: its mark, its name and what the reel has there.
+struct PlatformTile: View {
+    let platform: Platform
+    let status: Platform.Status
+    var isRunning = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            PlatformBadge(platform: platform)
+                .overlay {
+                    if isRunning {
+                        RoundedRectangle(cornerRadius: 13.5, style: .continuous).fill(.black.opacity(0.45))
+                        ProgressView().tint(.white)
+                    }
+                }
+            Text(platform.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            statusLabel
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isScheduled ? platform.tint.opacity(0.55) : Color(.separator).opacity(0.4), lineWidth: isScheduled ? 1.5 : 1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Post to \(platform.name)")
+        .accessibilityValue(accessibilityStatus)
+    }
+
+    private var isScheduled: Bool {
+        if case .scheduled = status { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
+        switch status {
+        case .notScheduled:
+            Text("Not scheduled").foregroundStyle(.tertiary)
+        case .scheduled(let accounts):
+            Text(accounts.count == 1 ? accounts[0] : "\(accounts.count) accounts").foregroundStyle(.secondary)
+        case .posted:
+            Label("Posted", systemImage: "checkmark").foregroundStyle(.green)
+        }
+    }
+
+    private var accessibilityStatus: String {
+        switch status {
+        case .notScheduled: return "Not scheduled"
+        case .scheduled(let accounts): return "Scheduled for " + accounts.joined(separator: ", ")
+        case .posted: return "Posted"
+        }
+    }
+}
+
+struct TileButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(isEnabled ? 1 : 0.5)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
 /// The four steps, ticking off as they finish.
 struct ShareProgress: View {
     let share: ReelShare
+    let caption: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -236,7 +370,7 @@ struct ShareProgress: View {
                         }
                     }
                     .frame(width: 22, height: 22)
-                    Text(step.title)
+                    Text(step.title(share.platform))
                         .font(.subheadline)
                         .foregroundStyle(share.finished.contains(step) || share.current == step ? .primary : .secondary)
                 }
@@ -246,6 +380,12 @@ struct ShareProgress: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
+                if case .shareSheet(_, let platform) = handoff {
+                    Button("Not in the share sheet? Open \(platform.name)") {
+                        Task { await share.openInstead(platform, caption: caption) }
+                    }
+                    .font(.footnote.weight(.semibold))
+                }
             }
             if let error = share.errorMessage {
                 Text(error)
@@ -266,8 +406,16 @@ struct ShareProgress: View {
             return "In Instagram: add audio if you like, then long-press the caption box and tap Paste."
         case .instagramLibrary:
             return "This video is longer than Instagram's 60 s share limit, so it's saved to Photos. Pick it in Instagram › Reel, then paste the caption."
-        case .shareSheet:
-            return "Instagram isn't installed. The video is in Photos and the caption is copied."
+        case .app(.tiktok):
+            return "In TikTok tap +, then Upload. Your reel is the newest video. Add a sound, then long-press the caption box and tap Paste."
+        case .app(.youtube):
+            return "In YouTube tap +, then Short, and pick the newest video. Add a sound, then paste the caption."
+        case .app(.instagram):
+            return "In Instagram tap +, then Reel, and pick the newest video. Then long-press the caption box and tap Paste."
+        case .shareSheet(_, let platform):
+            return "Tap \(platform.name) in the share sheet (under More if it isn't in the row). It opens the upload with your reel, and the caption is copied."
+        case .notInstalled(_, let platform):
+            return "\(platform.name) isn't installed. The video is in Photos and the caption is copied."
         }
     }
 }
@@ -275,9 +423,13 @@ struct ShareProgress: View {
 /// UIActivityViewController for the share-sheet fallback.
 struct ActivityView: UIViewControllerRepresentable {
     let items: [Any]
+    /// Whether an activity (an app, Save Video, …) ran.
+    var onComplete: (Bool) -> Void = { _ in }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, _ in onComplete(completed) }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
