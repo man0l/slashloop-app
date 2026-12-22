@@ -4,6 +4,8 @@ import SwiftUI
 /// won't auto-publish them, optionally with the reel's link.
 struct MarkPostedSheet: View {
     let group: PostGroup
+    /// Where it was just posted (ticks that platform's accounts); nil when unknown.
+    var platform: Platform? = nil
     var onDone: () -> Void
 
     @Environment(SessionStore.self) private var session
@@ -31,7 +33,7 @@ struct MarkPostedSheet: View {
                         }
                         .sensoryFeedback(.success, trigger: captionCopied) { _, new in new }
                     } footer: {
-                        Text("Not posted yet? Copy the caption, tap Not yet, switch back to Instagram, then long-press the caption box and tap Paste.")
+                        Text("Not posted yet? Copy the caption, tap Not yet, switch back to \((platform ?? .instagram).name), then long-press the caption box and tap Paste.")
                     }
                 }
 
@@ -49,7 +51,7 @@ struct MarkPostedSheet: View {
 
                 Section {
                     HStack {
-                        TextField("instagram.com/reel/…", text: $link)
+                        TextField(Self.linkPlaceholder(platform), text: $link)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -62,7 +64,7 @@ struct MarkPostedSheet: View {
                 } header: {
                     Text("Link (optional)")
                 } footer: {
-                    Text("In Instagram tap ⋯ › Copy link on the reel. Without it, slashloop finds the Instagram post on your account by itself.")
+                    Text(Self.linkHint(platform))
                 }
 
                 if let errorMessage {
@@ -85,10 +87,35 @@ struct MarkPostedSheet: View {
             }
             .onAppear {
                 guard selected.isEmpty else { return }
-                let instagram = openPosts.filter { $0.provider == "instagram" }
-                selected = Set((instagram.isEmpty ? openPosts : instagram).map(\.id))
+                selected = Self.preselected(openPosts, platform: platform)
             }
             .sensoryFeedback(.success, trigger: succeeded)
+        }
+    }
+
+    /// The accounts on the platform it went out on; without one, the
+    /// Instagram ones (or everything when there are none).
+    static func preselected(_ open: [Post], platform: Platform?) -> Set<String> {
+        if let platform {
+            return Set(open.filter { $0.provider == platform.rawValue }.map(\.id))
+        }
+        let instagram = open.filter { $0.provider == "instagram" }
+        return Set((instagram.isEmpty ? open : instagram).map(\.id))
+    }
+
+    static func linkPlaceholder(_ platform: Platform?) -> String {
+        switch platform {
+        case .tiktok?: return "tiktok.com/@you/video/…"
+        case .youtube?: return "youtube.com/shorts/…"
+        case .instagram?, nil: return "instagram.com/reel/…"
+        }
+    }
+
+    static func linkHint(_ platform: Platform?) -> String {
+        switch platform {
+        case .tiktok?: return "In TikTok tap Share › Copy link on the video. A link lets slashloop track its stats."
+        case .youtube?: return "In YouTube tap Share › Copy link on the Short. A link lets slashloop track its stats."
+        case .instagram?, nil: return "In Instagram tap ⋯ › Copy link on the reel. Without it, slashloop finds the Instagram post on your account by itself."
         }
     }
 

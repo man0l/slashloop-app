@@ -1,22 +1,27 @@
 # Slashloop for iPhone
 
 Post the reels you scheduled in slashloop from your phone, by hand. Posting from the
-Instagram app lets you add trending audio, which auto-publishing can't do.
+platform's own app lets you add trending audio, which auto-publishing can't do.
 
-One tap on **Post to Instagram Reels** does this:
+Each reel has a **Post to** row with one button per platform: **Instagram**, **TikTok** and
+**YouTube**. A button shows whether the reel is scheduled there (and for which account), or
+already posted. One tap does this:
 
 1. Downloads the video and saves it to Photos.
-2. Copies the caption. Instagram won't let an app fill in the caption, so you paste it.
-3. Opens Instagram's Reels editor with the video already loaded ("Share to Reels").
+2. Copies the caption. None of the apps let another app fill in the caption, so you paste it.
+3. Hands the reel to the app:
 
-In Instagram you add audio, long-press the caption box, tap **Paste**, and post. When
-you come back, the app asks **Did you post it?** Tap **Mark posted**, optionally with
-the reel's link. That flips the post to *posted manually* in slashloop, so the scheduler
-won't also auto-publish it.
+| Platform | What opens |
+|---|---|
+| **Instagram** | The Reels editor with the video already loaded ("Share to Reels"). Over 60 s (Meta's limit), Instagram opens on the saved video instead. |
+| **YouTube** | The share sheet with the video. Tap **YouTube** and it opens the Shorts upload with the reel (YouTube's share extension). **Open YouTube** is there in case YouTube isn't in the share sheet. |
+| **TikTok** | TikTok itself. Tap **+**, then **Upload**: the reel is the newest video. TikTok has no share extension, and loading the video straight into its editor needs TikTok's Share Kit SDK (a TikTok developer app with this bundle ID). |
 
-If a video is longer than 60 s (Meta's Share to Reels limit), the app saves it and opens
-Instagram on it instead. If Instagram isn't installed, you get the iOS share sheet.
-**Share…** sends the video to any other app, such as TikTok or Edits, with the caption copied.
+If the app isn't installed you get the iOS share sheet. When you come back, the app asks
+**Did you post it?** with that platform's accounts ticked. Tap **Mark posted**, optionally
+with the post's link. That flips those posts to *posted manually* in slashloop, so the
+scheduler won't also auto-publish them. The sheet only shows when the reel is scheduled on
+that platform. **Share…** sends the video to any other app (Edits, CapCut…) with the caption copied.
 
 The queue opens on **today** (plus anything still overdue). The small date bar switches days.
 Swipe a reel either way to move it between **Draft** (slashloop won't auto-publish it) and
@@ -70,7 +75,7 @@ open Slashloop.xcodeproj
 ```
 
 Set your team under *Signing & Capabilities* (or `DEVELOPMENT_TEAM` in `project.yml`), then
-run on a device. Photos, the camera and Instagram don't work in the simulator.
+run on a device. Photos, the camera and the Instagram, TikTok and YouTube apps don't work in the simulator.
 
 ### Configuration (`project.yml` → Info.plist)
 
@@ -91,7 +96,7 @@ Slashloop/
   App/      entry point, config
   Auth/     Supabase session, Keychain, QR/PKCE pairing, web sign-in
   API/      scheduler feed + "mark posted"
-  Share/    video cache, Save → Copy caption → Open Instagram Reels
+  Share/    video cache, platforms, Save → Copy caption → Open Instagram / TikTok / YouTube
   Views/    login, QR scanner, queue, post detail, mark-posted sheet, settings
 SlashloopTests/
 ```

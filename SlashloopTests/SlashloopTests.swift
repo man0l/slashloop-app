@@ -106,6 +106,51 @@ final class ReelShareTests: XCTestCase {
         XCTAssertFalse(ReelShare.reelsDuration.contains(90))
     }
 
+    func testTheOpenStepNamesThePlatform() {
+        XCTAssertEqual(ReelShare.Step.open.title(.instagram), "Opening Instagram")
+        XCTAssertEqual(ReelShare.Step.open.title(.tiktok), "Opening TikTok")
+        XCTAssertEqual(ReelShare.Step.open.title(.youtube), "Opening YouTube")
+    }
+
+    func testOnlyShareSheetHandoffsCarryTheFile() {
+        let file = URL(fileURLWithPath: "/tmp/reel.mp4")
+        XCTAssertEqual(ReelShare.Handoff.shareSheet(file, .youtube).file, file)
+        XCTAssertEqual(ReelShare.Handoff.notInstalled(file, .tiktok).file, file)
+        XCTAssertNil(ReelShare.Handoff.app(.tiktok).file)
+        XCTAssertNil(ReelShare.Handoff.reelsEditor.file)
+    }
+
+    func testEveryPlatformHasAnAppToOpen() {
+        for platform in Platform.allCases {
+            XCTAssertFalse(platform.appURLs.isEmpty, platform.name)
+        }
+        // Each scheme must be in LSApplicationQueriesSchemes, or canOpenURL says no.
+        let declared = Bundle.main.object(forInfoDictionaryKey: "LSApplicationQueriesSchemes") as? [String] ?? []
+        for url in Platform.allCases.flatMap(\.appURLs) {
+            XCTAssertTrue(declared.contains(url.scheme ?? ""), url.absoluteString)
+        }
+    }
+
+    func testTilesShowWhatTheReelHasOnEachPlatform() {
+        func post(_ id: String, _ provider: String, _ state: String, profile: String? = "axend") -> Post {
+            Post(id: id, provider: provider, account: .init(id: id, name: "Axend", profile: profile, picture: nil),
+                 state: state, releaseUrl: nil, error: nil, needsReconnect: nil)
+        }
+        let group = PostGroup(groupId: "g", publishDate: 1_900_000_000, content: "hi", media: [], state: .queued, posts: [
+            post("i1", "instagram", "QUEUE"), post("i2", "instagram", "ERROR", profile: nil),
+            post("t1", "tiktok", "MANUAL"),
+        ])
+        XCTAssertEqual(Platform.instagram.status(in: group), .scheduled(["@axend", "Axend"]))
+        XCTAssertEqual(Platform.tiktok.status(in: group), .posted)
+        XCTAssertEqual(Platform.youtube.status(in: group), .notScheduled)
+
+        let open = group.posts.filter(\.isOpen)
+        XCTAssertEqual(MarkPostedSheet.preselected(open, platform: .instagram), ["i1", "i2"])
+        XCTAssertEqual(MarkPostedSheet.preselected(open, platform: .youtube), [])
+        XCTAssertEqual(MarkPostedSheet.preselected(open, platform: nil), ["i1", "i2"])
+        XCTAssertEqual(MarkPostedSheet.linkPlaceholder(.youtube), "youtube.com/shorts/…")
+    }
+
     func testCacheFileKeepsAVideoExtension() {
         XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/a.mov")!).pathExtension, "mov")
         XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/stream?id=1")!).pathExtension, "mp4")

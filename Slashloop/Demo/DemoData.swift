@@ -28,7 +28,7 @@ enum DemoData {
         var groups = [
             group("demo-1", reel: 2, date: slot(0),
                   caption: "25 or 45? no calculator #satprep #sat #satmath",
-                  account: sloane, providers: ["instagram", "youtube"]),
+                  account: sloane, providers: ["instagram", "tiktok", "youtube"]),
             group("demo-2", reel: 1, date: slot(1),
                   caption: "Pause it before the teacher walks past.\n\n6x − 9 = 21. What is 2x − 3? Pause it, find it, drop what you got below. Number only. Hint: divide the whole thing.\n\n#SAT #SATmath #digitalSAT #SATprep #algebra",
                   account: calmExam, providers: ["instagram"]),
