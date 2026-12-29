@@ -4,6 +4,16 @@ import Foundation
 struct CalendarResponse: Decodable {
     let groups: [PostGroup]
     let drafts: [PostGroup]
+    /// Whether "Only my accounts" applies to this login and was applied (SLA-2003).
+    /// Older servers send none.
+    var accountsFilter: AccountsFilter? = nil
+
+    struct AccountsFilter: Decodable, Equatable {
+        /// This login is an invited account, so the feed can be narrowed.
+        let available: Bool
+        /// The feed holds only the accounts this login connected.
+        let applied: Bool
+    }
 }
 
 /// One submission: the same caption + media going to one or more accounts.

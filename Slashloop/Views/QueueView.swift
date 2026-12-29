@@ -38,6 +38,7 @@ final class QueueModel {
             let from = min(calendar.date(byAdding: .day, value: -Self.pagesBefore, to: day)!, now - Self.lookBack)
             let to = calendar.date(byAdding: .day, value: Self.pagesAfter + 1, to: day)!
             let response = try await SlashloopAPI(session: session).posts(from: from, to: to)
+            if !session.isDemo { AccountScope.remember(response.accountsFilter) }
             var seen = Set<String>()
             let all = (response.groups + response.drafts).filter { seen.insert($0.groupId).inserted }
             withAnimation(.snappy) {
@@ -178,6 +179,7 @@ struct QueueView: View {
     @State private var selection: Set<String>?
     @State private var confirmingDelete = false
     @AppStorage(AppTime.key) private var timeZone = ""
+    @AppStorage(AccountScope.onlyMineKey) private var onlyMine = true
     @Namespace private var zoom
 
     var body: some View {
@@ -266,6 +268,8 @@ struct QueueView: View {
             .onChange(of: model.day) { selection = nil }
             // A new time zone moves where days start: back to its today.
             .onChange(of: timeZone) { model.day = AppTime.calendar.startOfDay(for: Date()) }
+            // "Only my accounts" changes which reels the feed holds.
+            .onChange(of: onlyMine) { Task { await model.load(session) } }
             .task(id: model.day) {
                 await model.load(session)
                 Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
