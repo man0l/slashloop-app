@@ -125,6 +125,15 @@ struct PostDetailView: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+        } else if group.needsManualPost, let date = group.date {
+            let manualRows = group.posts.filter(\.isManualToPost)
+            Label {
+                Text("You planned to post this by hand to \(Set(manualRows.map { Provider.name($0.provider) }).sorted().joined(separator: ", ")) at \(date.formatted(AppTime.dateTime.hour().minute())). Slashloop won't publish it, so mark it posted once it's up.")
+            } icon: {
+                Image(systemName: "hand.tap.fill")
+            }
+            .font(.footnote)
+            .foregroundStyle(.orange)
         }
     }
 

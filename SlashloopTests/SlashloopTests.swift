@@ -314,3 +314,70 @@ final class TimeZoneTests: XCTestCase {
         XCTAssertTrue(model.isToday)
     }
 }
+
+/// SLA-2003: a reel planned in slashloop as "post manually" waits under To post
+/// until it's marked posted, and reminds you at its time.
+@MainActor
+final class ManualPostTests: XCTestCase {
+    private func group(_ id: String, at date: TimeInterval, state: PostGroup.State = .postedManually,
+                       rows: [(String, String, Bool?)], content: String = "Hook line\n#tag") -> PostGroup {
+        PostGroup(groupId: id, publishDate: date, content: content, media: [], state: state, posts: rows.map { provider, rowState, unposted in
+            Post(id: "\(id)-\(provider)", provider: provider, account: .init(id: provider, name: "Axend", profile: "axend", picture: nil),
+                 state: rowState, releaseUrl: nil, error: nil, needsReconnect: nil, unposted: unposted)
+        })
+    }
+
+    func testAPlannedManualReelIsStillToPost() throws {
+        let json = """
+        {"groupId":"g","publishDate":1900000000,"content":"hi","media":[],"state":"posted_manually",
+         "posts":[{"id":"p1","provider":"instagram","account":{"id":"i1","name":null,"profile":"axend","picture":null},
+                   "state":"MANUAL","releaseUrl":null,"error":null,"unposted":true}]}
+        """
+        let planned = try JSONDecoder().decode(PostGroup.self, from: Data(json.utf8))
+        XCTAssertTrue(planned.needsManualPost)
+        XCTAssertTrue(planned.isPending)
+        XCTAssertFalse(planned.isDone)
+        XCTAssertFalse(planned.isScheduled, "no Draft/Schedule swipe: slashloop won't publish it")
+        XCTAssertEqual(Platform.instagram.status(in: planned), .scheduled(["@axend"]))
+        XCTAssertEqual(planned.posts.filter(\.isOpen).map(\.id), ["p1"], "Mark posted can tick it")
+        XCTAssertEqual(StateBadge.label(planned).0, "Post by hand")
+
+        let marked = planned.with(state: .postedManually)
+        XCTAssertFalse(marked.needsManualPost)
+        XCTAssertTrue(marked.isDone)
+        XCTAssertEqual(Platform.instagram.status(in: marked), .posted)
+        XCTAssertEqual(StateBadge.label(marked).0, "Posted")
+    }
+
+    func testOnlyTheUnpostedAccountsWait() {
+        // Posted to TikTok by hand already, Instagram still to go: the server calls it published.
+        let half = group("g", at: 1_900_000_000, state: .published, rows: [("tiktok", "MANUAL", nil), ("instagram", "MANUAL", true)])
+        XCTAssertTrue(half.isPending)
+        XCTAssertEqual(Platform.tiktok.status(in: half), .posted)
+        XCTAssertEqual(Platform.instagram.status(in: half), .scheduled(["@axend"]))
+        // An older server sends no flag: MANUAL stays "posted", as before.
+        XCTAssertTrue(group("old", at: 1_900_000_000, rows: [("instagram", "MANUAL", nil)]).isDone)
+    }
+
+    func testRemindersCoverReelsStillToPostByHand() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let groups = [
+            group("later", at: 1_900_007_200, rows: [("instagram", "MANUAL", true), ("youtube", "MANUAL", true)]),
+            group("soon", at: 1_900_003_600, rows: [("tiktok", "MANUAL", true)], content: ""),
+            group("past", at: 1_899_990_000, rows: [("instagram", "MANUAL", true)]),
+            group("posted", at: 1_900_003_600, rows: [("instagram", "MANUAL", nil)]),
+            group("auto", at: 1_900_003_600, state: .queued, rows: [("instagram", "QUEUE", nil)]),
+        ]
+        let plan = PostReminders.plan(groups, now: now)
+        XCTAssertEqual(plan.map(\.groupId), ["soon", "later"])
+        XCTAssertEqual(plan[0].title, "Time to post on TikTok")
+        XCTAssertEqual(plan[0].body, "Your reel is ready to post by hand.")
+        XCTAssertEqual(plan[1].title, "Time to post on Instagram, YouTube")
+        XCTAssertEqual(plan[1].body, "Hook line")
+        XCTAssertEqual(plan[1].date, Date(timeIntervalSince1970: 1_900_007_200))
+        XCTAssertEqual(Set(plan.map(\.id)).count, plan.count)
+
+        let many = (0..<100).map { group("g\($0)", at: 1_900_000_100 + Double($0), rows: [("instagram", "MANUAL", true)]) }
+        XCTAssertEqual(PostReminders.plan(many, now: now).count, PostReminders.limit)
+    }
+}

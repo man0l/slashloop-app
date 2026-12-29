@@ -33,9 +33,13 @@ struct PostGroup: Decodable, Identifiable, Hashable {
     var cover: URL? { (video?.thumbnail ?? media.first(where: { !$0.isVideo })?.url).flatMap(URL.init(string:)) }
     var providers: [String] { Array(Set(posts.map(\.provider))).sorted() }
 
-    /// Still waiting to go out — what you'd post by hand.
-    var isPending: Bool { [.queued, .error, .draft].contains(state) }
-    var isDone: Bool { [.published, .postedManually].contains(state) }
+    /// Still waiting to go out — what you'd post by hand. A reel planned as
+    /// "post manually" in slashloop waits too until it's marked posted.
+    var isPending: Bool { [.queued, .error, .draft].contains(state) || needsManualPost }
+    var isDone: Bool { [.published, .postedManually].contains(state) && !needsManualPost }
+
+    /// Planned in slashloop to be posted by hand, and some account still waits for it.
+    var needsManualPost: Bool { posts.contains(where: \.isManualToPost) }
 
     /// Rows a manual post would cover: the Instagram ones when there are any.
     var instagramPosts: [Post] { posts.filter { $0.provider == "instagram" } }
@@ -60,6 +64,7 @@ struct PostGroup: Decodable, Identifiable, Hashable {
             state: state,
             posts: posts.map { post in
                 guard let rowState, post.isOpen else { return post }
+                // A moved row is no longer a manual one waiting to be posted.
                 return Post(id: post.id, provider: post.provider, account: post.account, state: rowState,
                             releaseUrl: post.releaseUrl, error: post.error, needsReconnect: post.needsReconnect)
             }
@@ -87,6 +92,9 @@ struct Post: Decodable, Hashable, Identifiable {
     let releaseUrl: String?
     let error: String?
     let needsReconnect: Bool?
+    /// MANUAL rows only: planned to be posted by hand and not posted yet (no
+    /// link, never marked posted). Absent from older servers.
+    var unposted: Bool? = nil
 
     struct Account: Decodable, Hashable {
         let id: String
@@ -95,7 +103,8 @@ struct Post: Decodable, Hashable, Identifiable {
         let picture: String?
     }
 
-    var isOpen: Bool { ["QUEUE", "ERROR", "DRAFT", "SCRUB"].contains(state) }
+    var isOpen: Bool { ["QUEUE", "ERROR", "DRAFT", "SCRUB"].contains(state) || isManualToPost }
+    var isManualToPost: Bool { state == "MANUAL" && unposted == true }
     var label: String {
         let handle = account.profile.map { "@\($0)" } ?? account.name ?? "account"
         return "\(Provider.name(provider)) · \(handle)"
