@@ -20,14 +20,15 @@ struct SlashloopAPI {
     let session: SessionStore
     var urlSession: URLSession = .shared
 
-    /// Groups scheduled from `from` to `to`, plus drafts (the server always adds those).
+    /// Groups scheduled from `from` to `to`, plus drafts (the server always adds those);
+    /// only the accounts this login connected while "Only my accounts" is on.
     func posts(from: Date, to: Date) async throws -> CalendarResponse {
         if session.isDemo { return DemoData.calendar() }
         var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "from", value: String(Int(from.timeIntervalSince1970))),
             URLQueryItem(name: "to", value: String(Int(to.timeIntervalSince1970))),
-        ]
+        ] + AccountScope.queryItems()
         let data = try await send(URLRequest(url: components.url!))
         return try JSONDecoder().decode(CalendarResponse.self, from: data)
     }

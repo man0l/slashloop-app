@@ -9,6 +9,8 @@ struct SettingsView: View {
     @State private var deleteError: String?
     @AppStorage(AppTime.key) private var timeZone = ""
     @AppStorage(PostReminders.enabledKey) private var reminders = true
+    @AppStorage(AccountScope.onlyMineKey) private var onlyMine = true
+    @AppStorage(AccountScope.availableKey) private var onlyMineAvailable = false
 
     var body: some View {
         NavigationStack {
@@ -30,6 +32,15 @@ struct SettingsView: View {
                     }
                 } footer: {
                     Text("Days and post times show in this time zone. Pick the one your posts are planned for, like New York, if it isn't where you are.")
+                }
+                if !session.isDemo && onlyMineAvailable {
+                    Section {
+                        Toggle("Only my accounts", isOn: $onlyMine)
+                    } footer: {
+                        Text(onlyMine
+                             ? "You see the reels for the accounts you connected. Turn this off to see every post on the team."
+                             : "You see every post on the team. Turn this on to see only the accounts you connected.")
+                    }
                 }
                 if !session.isDemo {
                     Section {

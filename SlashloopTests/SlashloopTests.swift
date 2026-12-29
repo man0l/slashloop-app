@@ -64,6 +64,29 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(draft.date)
         XCTAssertNil(draft.video)
         XCTAssertEqual(draft.state, .unknown)
+        // An older server sends no accountsFilter.
+        XCTAssertNil(feed.accountsFilter)
+    }
+
+    func testOnlyMyAccountsNarrowsTheFeedByDefault() throws {
+        let json = """
+        {"groups":[],"drafts":[],"accountsFilter":{"available":true,"applied":true}}
+        """
+        let feed = try JSONDecoder().decode(CalendarResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(feed.accountsFilter, .init(available: true, applied: true))
+
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: AccountScope.onlyMineKey)
+        defer { defaults.set(saved, forKey: AccountScope.onlyMineKey) }
+        defaults.removeObject(forKey: AccountScope.onlyMineKey)
+        XCTAssertTrue(AccountScope.onlyMine)
+        XCTAssertEqual(AccountScope.queryItems(), [URLQueryItem(name: "accounts", value: "mine")])
+        XCTAssertEqual(AccountScope.queryItems(onlyMine: false), [])
+
+        AccountScope.remember(feed.accountsFilter)
+        XCTAssertTrue(defaults.bool(forKey: AccountScope.availableKey))
+        AccountScope.remember(nil)
+        XCTAssertFalse(defaults.bool(forKey: AccountScope.availableKey))
     }
 
     func testMediaWithoutATypeFallsBackToTheExtension() {
