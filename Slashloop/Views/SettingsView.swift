@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var deleting = false
     @State private var deleteError: String?
     @AppStorage(AppTime.key) private var timeZone = ""
+    @AppStorage(PostReminders.enabledKey) private var reminders = true
 
     var body: some View {
         NavigationStack {
@@ -29,6 +30,16 @@ struct SettingsView: View {
                     }
                 } footer: {
                     Text("Days and post times show in this time zone. Pick the one your posts are planned for, like New York, if it isn't where you are.")
+                }
+                if !session.isDemo {
+                    Section {
+                        Toggle("Remind me to post", isOn: $reminders)
+                    } footer: {
+                        Text("A notification when it's time to post a reel you planned to post by hand. Turn notifications on for Slashloop in iOS Settings if they don't show.")
+                    }
+                    .onChange(of: reminders) { _, on in
+                        if !on { Task { await PostReminders.shared.clear() } }
+                    }
                 }
                 if !session.isDemo {
                     Section {

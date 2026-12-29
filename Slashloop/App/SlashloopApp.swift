@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct SlashloopApp: App {
@@ -11,6 +12,8 @@ struct SlashloopApp: App {
             session.startDemo()
         }
         _session = State(initialValue: session)
+        // Set before launch finishes, so tapping a reminder that launched the app opens its reel.
+        UNUserNotificationCenter.current().delegate = PostReminders.shared
     }
 
     var body: some Scene {

@@ -45,6 +45,9 @@ final class QueueModel {
                 loaded = true
                 errorMessage = nil
             }
+            // Today's load covers every reel still ahead (the next month), so it
+            // rebuilds the "time to post" reminders.
+            if isToday && !session.isDemo { await PostReminders.shared.sync(groups) }
         } catch is CancellationError {
         } catch let error as URLError where error.code == .cancelled {
         } catch {
@@ -102,6 +105,7 @@ final class QueueModel {
     /// Optimistic: a post marked as posted moves tabs right away.
     func markedPosted(_ groupId: String) {
         replace(groupId) { $0.with(state: .postedManually) }
+        PostReminders.shared.cancel([groupId])
     }
 
     /// Swipe: scheduled → draft (slashloop stops auto-publishing it).
@@ -123,6 +127,7 @@ final class QueueModel {
     func delete(_ groupIds: Set<String>, session: SessionStore) async {
         guard !groupIds.isEmpty else { return }
         withAnimation(.snappy) { groups.removeAll { groupIds.contains($0.groupId) } }
+        PostReminders.shared.cancel(groupIds)
         let api = SlashloopAPI(session: session)
         let failures = await withTaskGroup(of: Error?.self) { tasks in
             for groupId in groupIds {
@@ -264,7 +269,10 @@ struct QueueView: View {
             .task(id: model.day) {
                 await model.load(session)
                 Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
+                openFromReminder()
             }
+            // A tapped "time to post" reminder opens its reel.
+            .onChange(of: PostReminders.shared.opened) { openFromReminder() }
             .onAppear { VideoCache.prune() }
             .sheet(item: $scheduling) { group in
                 ScheduleSheet(group: group) { date in
@@ -277,6 +285,16 @@ struct QueueView: View {
                 Text(model.actionError?.message ?? "")
             }
         }
+    }
+
+    /// Opens the reel a tapped reminder points to, once it's loaded.
+    private func openFromReminder() {
+        guard let groupId = PostReminders.shared.opened, model.loaded else { return }
+        PostReminders.shared.opened = nil
+        guard let group = model.group(groupId) else { return }
+        selection = nil
+        filter = group.isDone ? .posted : .toPost
+        path = [group]
     }
 
     private var title: String {
@@ -485,7 +503,7 @@ struct PostRow: View {
                             .foregroundStyle(.secondary)
                             .accessibilityLabel(Provider.name(provider))
                     }
-                    StateBadge(state: group.state)
+                    StateBadge(group: group)
                 }
             }
         }
@@ -516,10 +534,15 @@ struct ScheduleLabel: View {
 }
 
 struct StateBadge: View {
-    let state: PostGroup.State
+    let group: PostGroup
 
-    var body: some View {
-        let (text, color): (String, Color) = switch state {
+    /// A reel planned to be posted by hand and not posted yet reads as that,
+    /// not as "Posted" (slashloop calls the whole group posted_manually).
+    static func label(_ group: PostGroup) -> (String, Color) {
+        if group.needsManualPost && [.postedManually, .published].contains(group.state) {
+            return ("Post by hand", .orange)
+        }
+        return switch group.state {
         case .queued: ("Scheduled", .blue)
         case .draft: ("Draft", .gray)
         case .error: ("Failed", .red)
@@ -529,6 +552,10 @@ struct StateBadge: View {
         case .scrubbing: ("Preparing", .gray)
         case .unknown: ("", .clear)
         }
+    }
+
+    var body: some View {
+        let (text, color) = Self.label(group)
         if !text.isEmpty {
             Text(text)
                 .font(.caption2.weight(.semibold))

@@ -23,6 +23,13 @@ with the post's link. That flips those posts to *posted manually* in slashloop, 
 scheduler won't also auto-publish them. The sheet only shows when the reel is scheduled on
 that platform. **Share…** sends the video to any other app (Edits, CapCut…) with the caption copied.
 
+A reel planned in slashloop as **post manually** stays under **To post** (badge *Post by hand*)
+until you mark it posted; a manual post that is already up (marked, linked or found on the
+account) is under **Posted**. At each such reel's time the app sends a **Time to post** notification
+(Settings → *Remind me to post*); tapping it opens the reel. The reminders are local notifications,
+rebuilt from the feed whenever today's queue loads, so changes made on the web reach them the next
+time the app opens.
+
 The queue opens on **today** (plus anything still overdue). The small date bar switches days.
 Swipe a reel either way to move it between **Draft** (slashloop won't auto-publish it) and
 **Scheduled** (`PATCH /api/social/posts?id=<group>` with `{ state: "DRAFT" }` or
