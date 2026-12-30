@@ -3,6 +3,8 @@
 Post the reels you scheduled in slashloop from your phone, by hand. Posting from the
 platform's own app lets you add trending audio, which auto-publishing can't do.
 
+The queue also holds **TikTok slideshows**, see [below](#tiktok-slideshows).
+
 Each reel has a **Post to** row with one button per platform: **Instagram**, **TikTok** and
 **YouTube**. A button shows whether the reel is scheduled there (and for which account), or
 already posted. One tap does this:
@@ -22,6 +24,23 @@ If the app isn't installed you get the iOS share sheet. When you come back, the 
 with the post's link. That flips those posts to *posted manually* in slashloop, so the
 scheduler won't also auto-publish them. The sheet only shows when the reel is scheduled on
 that platform. **Share…** sends the video to any other app (Edits, CapCut…) with the caption copied.
+
+### TikTok slideshows
+
+A post with pictures going to TikTok shows in the queue with its slide count. The slides of the next two
+days are downloaded while the queue is open, so opening one shows them all at once and posting it doesn't
+wait. One tap on **TikTok** does what it can at that point:
+
+| The slideshow is | The tap |
+|---|---|
+| **Still scheduled** | Saves every slide to Photos, copies the caption and opens TikTok. The slides are dated so that they're the newest photos with slide 1 first: tap **+**, **Upload**, and pick them from left to right. |
+| **In the TikTok inbox** | Opens TikTok. At its time slashloop sends a slideshow to the account's inbox as a draft, and the slides are loaded in it already. |
+
+slashloop calls a slideshow in the inbox *published*, although nobody sees it until it's posted from there.
+The app keeps it under **To post** (badge *In TikTok inbox*) until slashloop finds the post on the account, or
+until you answer **Posted** when you come back from TikTok (kept on the phone, `InboxPosts`).
+
+### Posting by hand
 
 A reel planned in slashloop as **post manually** stays under **To post** (badge *Post by hand*)
 until you mark it posted; a manual post that is already up (marked, linked or found on the
@@ -128,7 +147,7 @@ Slashloop/
   App/      entry point, config
   Auth/     Supabase session, Keychain, QR/PKCE pairing, web sign-in
   API/      scheduler feed + "mark posted"
-  Share/    video and cover caches, platforms, Save → Copy caption → Open Instagram / TikTok / YouTube
+  Share/    video, slide and cover caches, platforms, Save → Copy caption → Open Instagram / TikTok / YouTube
   Views/    login, QR scanner, queue, post detail, mark-posted sheet, settings
 SlashloopTests/
 ```

@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// Downloads a post's video once into Caches (Photos and Instagram need a
-/// local file), reporting progress.
+/// Downloads a post's video (or a slide, see SlideCache) once into Caches
+/// (Photos and Instagram need a local file), reporting progress.
 enum VideoCache {
     private static var directory: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "reels", directoryHint: .isDirectory)
@@ -11,7 +11,8 @@ enum VideoCache {
     }
 
     static func localURL(for remote: URL) -> URL {
-        let ext = ["mp4", "mov", "m4v"].contains(remote.pathExtension.lowercased()) ? remote.pathExtension.lowercased() : "mp4"
+        let known = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "webp", "heic"]
+        let ext = known.contains(remote.pathExtension.lowercased()) ? remote.pathExtension.lowercased() : "mp4"
         return directory.appending(path: "\(digest(remote)).\(ext)")
     }
 

@@ -2,7 +2,7 @@ import AVKit
 import Combine
 import SwiftUI
 
-/// One reel, a page of `PostPager`.
+/// One reel or slideshow, a page of `PostPager`.
 struct PostDetailView: View {
     let group: PostGroup
     /// Whether this is the page on screen; the video stops when it isn't.
@@ -22,6 +22,10 @@ struct PostDetailView: View {
     @State private var shareCompleted = false
     /// The platform last tapped (nil for Save/Share…), for "Did you post it?".
     @State private var postedTo: Platform?
+    /// Back from the TikTok inbox: ask whether the draft went out.
+    @State private var confirmingInbox = false
+    /// Every slide is on the phone, so posting starts right away.
+    @State private var slidesReady = false
 
     var body: some View {
         ScrollView {
@@ -59,6 +63,10 @@ struct PostDetailView: View {
                 player = AVPlayer(url: VideoCache.cached(url) ?? url)
             }
         }
+        .task(id: group.slides) {
+            guard group.isSlideshow else { return }
+            slidesReady = (try? await ReelShare.files(for: group)) != nil
+        }
         .onDisappear { player?.pause() }
         .onChange(of: isCurrent) { _, current in
             if !current { player?.pause() }
@@ -67,7 +75,7 @@ struct PostDetailView: View {
             guard let handoff = share.handoff else { return }
             awaitingReturn = true
             leftApp = false
-            if let file = handoff.file { present(file) }
+            if !handoff.files.isEmpty { present(handoff.files) }
             if case .shareSheet(_, let platform) = handoff {
                 flash("Caption copied. Tap \(platform.name) in the share sheet.")
             }
@@ -89,11 +97,17 @@ struct PostDetailView: View {
         .sheet(item: $shareSheet, onDismiss: {
             if shareCompleted { askIfPosted() }
         }) { file in
-            ActivityView(items: [file.url]) { completed in
+            ActivityView(items: file.urls) { completed in
                 shareCompleted = shareCompleted || completed
                 shareSheet = nil
             }
             .presentationDetents([.medium, .large])
+        }
+        .confirmationDialog("Did you post it on TikTok?", isPresented: $confirmingInbox, titleVisibility: .visible) {
+            Button("Posted") { postedFromInbox() }
+            Button("Not yet", role: .cancel) {}
+        } message: {
+            Text("Slashloop links the post by itself once it finds it on the account.")
         }
         .sensoryFeedback(.success, trigger: share.handoffCount)
         .sensoryFeedback(.error, trigger: share.errorMessage)
@@ -101,7 +115,25 @@ struct PostDetailView: View {
 
     // MARK: Sections
 
+    @ViewBuilder
     private var preview: some View {
+        if group.isSlideshow {
+            VStack(alignment: .leading, spacing: 10) {
+                SlideStrip(slides: group.slides)
+                Label(slidesReady ? "\(slideCount), ready on this iPhone" : "Getting \(slideCount) ready…",
+                      systemImage: slidesReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .contentTransition(.symbolEffect(.replace))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(slidesReady ? Color.green : Color.secondary)
+            }
+        } else {
+            reelPreview
+        }
+    }
+
+    private var slideCount: String { group.slides.count == 1 ? "1 slide" : "\(group.slides.count) slides" }
+
+    private var reelPreview: some View {
         ZStack {
             if let player {
                 ReelPlayer(player: player, cover: group.coverSource)
@@ -118,7 +150,23 @@ struct PostDetailView: View {
     @ViewBuilder
     private var autoPublishNote: some View {
         let autoRows = group.posts.filter { $0.state == "QUEUE" }
-        if group.state == .queued, !autoRows.isEmpty, let date = group.date {
+        if group.isInTikTokInbox {
+            Label {
+                Text("It's in the TikTok inbox of \(group.posts.filter(\.isTikTokDraft).map(\.handle).joined(separator: ", ")), with the slides loaded. It isn't public until you post it from there.")
+            } icon: {
+                Image(systemName: "tray.full.fill")
+            }
+            .font(.footnote)
+            .foregroundStyle(.orange)
+        } else if group.isSlideshow, group.state == .queued, let date = group.date, autoRows.allSatisfy({ $0.provider == "tiktok" }) {
+            Label {
+                Text("Slashloop will send it to your TikTok inbox as a draft at \(date.formatted(AppTime.dateTime.hour().minute())), for you to post, unless you mark it posted.")
+            } icon: {
+                Image(systemName: "info.circle.fill")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        } else if group.state == .queued, !autoRows.isEmpty, let date = group.date {
             Label {
                 Text("Slashloop will auto-publish to \(autoRows.map { Provider.name($0.provider) }.joined(separator: ", ")) at \(date.formatted(AppTime.dateTime.hour().minute())) unless you mark it posted.")
             } icon: {
@@ -177,7 +225,7 @@ struct PostDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Post to").font(.headline)
             HStack(spacing: 10) {
-                ForEach(Platform.allCases) { platform in
+                ForEach(Platform.choices(for: group)) { platform in
                     Button {
                         post(to: platform)
                     } label: {
@@ -188,11 +236,17 @@ struct PostDetailView: View {
                     .buttonStyle(TileButtonStyle())
                 }
             }
-            .disabled(share.isRunning || group.video == nil)
-            Text("Saves the video, copies the caption and opens the app, so you can add a sound before you post.")
+            .disabled(share.isRunning || group.media.isEmpty)
+            Text(postHint)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var postHint: String {
+        if group.isInTikTokInbox { return "Opens TikTok, where the draft with your slides waits in the inbox. The caption is copied too." }
+        let saved = group.isSlideshow ? "the slides in order" : "the video"
+        return "Saves \(saved), copies the caption and opens the app, so you can add a sound before you post."
     }
 
     private var moreActions: some View {
@@ -201,7 +255,7 @@ struct PostDetailView: View {
                 Button {
                     Task { await share.saveOnly(group) }
                 } label: {
-                    Label("Save video", systemImage: "square.and.arrow.down")
+                    Label(group.isSlideshow ? "Save slides" : "Save video", systemImage: "square.and.arrow.down")
                 }
                 Button {
                     Task { await shareElsewhere() }
@@ -215,7 +269,7 @@ struct PostDetailView: View {
             if group.isPending {
                 Button("I already posted it") {
                     postedTo = nil
-                    showMarkPosted = true
+                    if group.posts.contains(where: \.isOpen) { showMarkPosted = true } else { postedFromInbox() }
                 }
                 .font(.subheadline.weight(.semibold))
                 .padding(.top, 4)
@@ -232,7 +286,7 @@ struct PostDetailView: View {
                         .foregroundStyle(Platform(rawValue: post.provider)?.tint ?? .secondary)
                     Text(post.label).font(.subheadline)
                     Spacer()
-                    Text(post.state.capitalized)
+                    Text(group.isInTikTokInbox && post.isTikTokDraft ? "In inbox" : post.state.capitalized)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -245,27 +299,41 @@ struct PostDetailView: View {
     private func post(to platform: Platform) {
         player?.pause()
         postedTo = platform
-        Task { await share.post(group, to: platform) }
-    }
-
-    /// Any other app (Edits, CapCut, …): caption on the clipboard, video in the share sheet.
-    private func shareElsewhere() async {
-        guard let remote = group.video.flatMap({ URL(string: $0.url) }) else { return }
-        ReelShare.copyCaption(group.content)
-        if let file = try? await VideoCache.fetch(remote, progress: { _ in }) {
-            postedTo = nil
-            present(file)
+        Task {
+            if case .inInbox = platform.status(in: group) {
+                await share.openTikTokInbox(group)
+            } else {
+                await share.post(group, to: platform)
+            }
         }
     }
 
-    private func present(_ file: URL) {
+    /// Any other app (Edits, CapCut, …): caption on the clipboard, video or slides in the share sheet.
+    private func shareElsewhere() async {
+        ReelShare.copyCaption(group.content)
+        if let files = try? await ReelShare.files(for: group) {
+            postedTo = nil
+            present(files)
+        }
+    }
+
+    private func present(_ files: [URL]) {
         shareCompleted = false
-        shareSheet = SharedFile(url: file)
+        shareSheet = SharedFile(urls: files)
+    }
+
+    private func postedFromInbox() {
+        InboxPosts.add(group.groupId)
+        onPosted()
     }
 
     /// "Did you post it?", when there's something left to mark: for a
     /// platform, only if the reel is scheduled there.
     private func askIfPosted() {
+        if share.handoff == .tiktokInbox {
+            confirmingInbox = true
+            return
+        }
         let open = group.posts.filter(\.isOpen)
         if let postedTo, !open.contains(where: { $0.provider == postedTo.rawValue }) { return }
         if !open.isEmpty { showMarkPosted = true }
@@ -351,8 +419,10 @@ struct PlatformTile: View {
     }
 
     private var isScheduled: Bool {
-        if case .scheduled = status { return true }
-        return false
+        switch status {
+        case .scheduled, .inInbox: return true
+        case .notScheduled, .posted: return false
+        }
     }
 
     @ViewBuilder
@@ -362,6 +432,8 @@ struct PlatformTile: View {
             Text("Not scheduled").foregroundStyle(.tertiary)
         case .scheduled(let accounts):
             Text(accounts.count == 1 ? accounts[0] : "\(accounts.count) accounts").foregroundStyle(.secondary)
+        case .inInbox:
+            Label("Ready in your inbox", systemImage: "tray.full.fill").foregroundStyle(.orange)
         case .posted:
             Label("Posted", systemImage: "checkmark").foregroundStyle(.green)
         }
@@ -371,6 +443,7 @@ struct PlatformTile: View {
         switch status {
         case .notScheduled: return "Not scheduled"
         case .scheduled(let accounts): return "Scheduled for " + accounts.joined(separator: ", ")
+        case .inInbox(let accounts): return "In the TikTok inbox of " + accounts.joined(separator: ", ")
         case .posted: return "Posted"
         }
     }
@@ -387,14 +460,71 @@ struct TileButtonStyle: ButtonStyle {
     }
 }
 
-/// The four steps, ticking off as they finish.
+/// A slideshow's slides side by side, each in its own shape (9:16, 3:4, …).
+struct SlideStrip: View {
+    let slides: [URL]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 10) {
+                ForEach(Array(slides.enumerated()), id: \.offset) { index, slide in
+                    SlideImage(slide: slide)
+                        .overlay(alignment: .topTrailing) {
+                            Text("\(index + 1)/\(slides.count)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(.white)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .padding(10)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Slide \(index + 1) of \(slides.count)")
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
+        .frame(height: 400)
+    }
+}
+
+struct SlideImage: View {
+    let source: CoverSource
+    @State private var image: UIImage?
+
+    init(slide: URL) {
+        source = CoverSource(image: slide, video: nil)
+        _image = State(initialValue: CoverCache.shared.inMemory(source))
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle().fill(Color(.tertiarySystemFill))
+                    .aspectRatio(9 / 16, contentMode: .fit)
+                    .overlay { ProgressView() }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .task(id: source) {
+            if let loaded = await CoverCache.shared.load(source) { image = loaded }
+        }
+    }
+}
+
+/// The steps, ticking off as they finish.
 struct ShareProgress: View {
     let share: ReelShare
     let caption: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(ReelShare.Step.allCases) { step in
+            ForEach(share.steps) { step in
                 HStack(spacing: 12) {
                     ZStack {
                         if share.finished.contains(step) {
@@ -414,7 +544,7 @@ struct ShareProgress: View {
                         }
                     }
                     .frame(width: 22, height: 22)
-                    Text(step.title(share.platform))
+                    Text(step.title(share.platform, slides: share.slideCount))
                         .font(.subheadline)
                         .foregroundStyle(share.finished.contains(step) || share.current == step ? .primary : .secondary)
                 }
@@ -456,10 +586,15 @@ struct ShareProgress: View {
             return "In YouTube tap +, then Short, and pick the newest video. Add a sound, then paste the caption."
         case .app(.instagram):
             return "In Instagram tap +, then Reel, and pick the newest video. Then long-press the caption box and tap Paste."
+        case .slides(let platform, let count):
+            let pick = count == 1 ? "pick the newest photo" : "pick the first \(count) photos from left to right: they're your slides, in order"
+            return "In \(platform.name) tap +, then \(platform == .tiktok ? "Upload" : "Post"), and \(pick). Then long-press the caption box and tap Paste."
+        case .tiktokInbox:
+            return "In TikTok tap Inbox and open the draft from Slashloop: your slides are in it. If the caption is empty, long-press it and tap Paste."
         case .shareSheet(_, let platform):
             return "Tap \(platform.name) in the share sheet (under More if it isn't in the row). It opens the upload with your reel, and the caption is copied."
         case .notInstalled(_, let platform):
-            return "\(platform.name) isn't installed. The video is in Photos and the caption is copied."
+            return "\(platform.name) isn't installed. It's all in Photos and the caption is copied."
         }
     }
 }
@@ -480,6 +615,6 @@ struct ActivityView: UIViewControllerRepresentable {
 }
 
 struct SharedFile: Identifiable {
-    let url: URL
-    var id: URL { url }
+    let urls: [URL]
+    var id: [URL] { urls }
 }

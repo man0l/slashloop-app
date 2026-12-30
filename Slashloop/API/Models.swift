@@ -67,6 +67,10 @@ struct PostGroup: Decodable, Identifiable, Hashable {
 
     var date: Date? { publishDate > 0 ? Date(timeIntervalSince1970: publishDate) : nil }
     var video: Media? { media.first(where: \.isVideo) }
+    /// A slideshow's pictures, in the order they go out; empty for a reel.
+    var slides: [URL] { video == nil ? media.compactMap { URL(string: $0.url) } : [] }
+    /// Pictures going to TikTok, which posts them as one slideshow.
+    var isSlideshow: Bool { !slides.isEmpty && posts.contains { $0.provider == "tiktok" } }
     var cover: URL? { (video?.thumbnail ?? media.first(where: { !$0.isVideo })?.url).flatMap(URL.init(string:)) }
     var coverSource: CoverSource { CoverSource(image: cover, video: video.flatMap { URL(string: $0.url) }) }
     var providers: [String] { Array(Set(posts.map(\.provider))).sorted() }
@@ -74,11 +78,25 @@ struct PostGroup: Decodable, Identifiable, Hashable {
 
     /// Still waiting to go out — what you'd post by hand. A reel planned as
     /// "post manually" in slashloop waits too until it's marked posted.
-    var isPending: Bool { [.queued, .error, .draft].contains(state) || needsManualPost }
-    var isDone: Bool { [.published, .postedManually].contains(state) && !needsManualPost }
+    /// So does a slideshow slashloop left in the TikTok inbox.
+    var isPending: Bool { [.queued, .error, .draft].contains(state) || needsManualPost || isInTikTokInbox }
+    var isDone: Bool { [.published, .postedManually].contains(state) && !needsManualPost && !isInTikTokInbox }
 
     /// Planned in slashloop to be posted by hand, and some account still waits for it.
     var needsManualPost: Bool { posts.contains(where: \.isManualToPost) }
+
+    /// slashloop calls a TikTok slideshow published once it's delivered, but TikTok
+    /// only holds it as a draft, slides loaded, until someone posts it from the inbox.
+    var isInTikTokInbox: Bool { isSlideshow && posts.contains(where: \.isTikTokDraft) }
+
+    /// The same slideshow once its inbox draft was posted.
+    func postedFromTikTokInbox() -> PostGroup {
+        PostGroup(groupId: groupId, publishDate: publishDate, content: content, media: media, state: state, posts: posts.map { post in
+            guard post.isTikTokDraft else { return post }
+            return Post(id: post.id, provider: post.provider, account: post.account, state: post.state,
+                        releaseUrl: nil, error: post.error, needsReconnect: post.needsReconnect)
+        })
+    }
 
     /// Rows a manual post would cover: the Instagram ones when there are any.
     var instagramPosts: [Post] { posts.filter { $0.provider == "instagram" } }
@@ -145,10 +163,11 @@ struct Post: Decodable, Hashable, Identifiable {
 
     var isOpen: Bool { ["QUEUE", "ERROR", "DRAFT", "SCRUB"].contains(state) || isManualToPost }
     var isManualToPost: Bool { state == "MANUAL" && unposted == true }
-    var label: String {
-        let handle = account.profile.map { "@\($0)" } ?? account.name ?? "account"
-        return "\(Provider.name(provider)) · \(handle)"
-    }
+    /// Delivered to the account's TikTok inbox and not posted yet: slashloop puts
+    /// the video's own link here once it finds it on the account.
+    var isTikTokDraft: Bool { provider == "tiktok" && state == "PUBLISHED" && releaseUrl == "https://www.tiktok.com/messages" }
+    var handle: String { account.profile.map { "@\($0)" } ?? account.name ?? "account" }
+    var label: String { "\(Provider.name(provider)) · \(handle)" }
 }
 
 enum Provider {

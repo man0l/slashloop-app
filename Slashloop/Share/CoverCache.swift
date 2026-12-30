@@ -122,7 +122,8 @@ actor CoverCache {
     // MARK: Pictures
 
     @Sendable static func download(_ url: URL) async throws -> UIImage {
-        if url.isFileURL { return try await read(url) }
+        // Bundled with the app, or a slide that's already on the phone.
+        if let file = VideoCache.cached(url) { return try await read(file) }
         let (data, response) = try await URLSession.shared.data(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

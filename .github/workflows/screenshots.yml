@@ -66,6 +66,10 @@ jobs:
           shot x-select -demo YES -demoScreen select
           # Not for the store: covers made from the videos.
           shot x-no-thumbnails -demo YES -demoScreen queue -demoNoThumbnails YES
+          # Not for the store: a TikTok slideshow, scheduled and in the TikTok inbox.
+          shot x-slideshow -demo YES -demoScreen slideshow
+          shot x-slideshow-inbox -demo YES -demoScreen slideshow -demoInbox YES
+          shot x-queue-inbox -demo YES -demoScreen queue -demoInbox YES
           shot 1-sign-in
           xcrun simctl ui "$UDID" appearance dark
           shot 5-queue-dark -demo YES -demoScreen queue

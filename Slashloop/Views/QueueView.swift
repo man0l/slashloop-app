@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The reels to post by hand on one day (today by default), soonest first.
+/// The reels and TikTok slideshows to post by hand on one day (today by default), soonest first.
 @MainActor
 @Observable
 final class QueueModel {
@@ -24,7 +24,7 @@ final class QueueModel {
     var day = AppTime.calendar.startOfDay(for: Date())
 
     /// Today also lists what's still overdue from the last few days.
-    static let lookBack: TimeInterval = 3 * 86_400
+    nonisolated static let lookBack: TimeInterval = 3 * 86_400
     /// An open reel swipes on to the reels of the days around `day`, so load those too.
     static let pagesBefore = 14
     static let pagesAfter = 30
@@ -44,7 +44,8 @@ final class QueueModel {
             var seen = Set<String>()
             let all = (response.groups + response.drafts).filter { seen.insert($0.groupId).inserted }
             withAnimation(.snappy) {
-                groups = all.filter { $0.video != nil }
+                groups = all.filter { $0.video != nil || $0.isSlideshow }
+                    .map { InboxPosts.contains($0.groupId) ? $0.postedFromTikTokInbox() : $0 }
                 loaded = true
                 errorMessage = nil
             }
@@ -107,7 +108,10 @@ final class QueueModel {
 
     /// Optimistic: a post marked as posted moves tabs right away.
     func markedPosted(_ groupId: String) {
-        replace(groupId) { $0.with(state: .postedManually) }
+        replace(groupId) { group in
+            // One posted from the TikTok inbox is published already; only the draft goes.
+            group.isInTikTokInbox && InboxPosts.contains(groupId) ? group.postedFromTikTokInbox() : group.with(state: .postedManually)
+        }
         PostReminders.shared.cancel([groupId])
     }
 
@@ -286,6 +290,8 @@ struct QueueView: View {
                 Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
                 openFromReminder()
             }
+            // Slides download ahead of time, so they're there when you open or post one.
+            .task(id: SlideCache.upcoming(model.groups).map(\.groupId)) { await SlideCache.shared.preload(model.groups) }
             // A tapped "time to post" reminder opens its reel.
             .onChange(of: PostReminders.shared.opened) { openFromReminder() }
             .onAppear {
@@ -419,8 +425,8 @@ struct QueueView: View {
                 filter == .toPost ? "Nothing to post" : "Nothing posted",
                 systemImage: filter == .toPost ? "checkmark.seal" : "tray",
                 description: Text((filter == .toPost
-                    ? "Reels you schedule in slashloop for this day show up here, ready to post."
-                    : "Reels posted on this day show up here.")
+                    ? "Reels and TikTok slideshows you schedule in slashloop for this day show up here, ready to post."
+                    : "Reels and slideshows posted on this day show up here.")
                     + (session.isDemo || shownLanes.isEmpty ? "" : " You see the lanes you picked in Settings."))
             )
         }
@@ -507,6 +513,13 @@ struct PostRow: View {
         HStack(spacing: 14) {
             Thumbnail(source: group.coverSource)
                 .frame(width: 54, height: 96)
+                .overlay(alignment: .bottomTrailing) {
+                    if group.isSlideshow {
+                        Label("\(group.slides.count)", systemImage: "square.stack.fill")
+                            .labelStyle(SlideCountStyle())
+                            .accessibilityLabel("Slideshow, \(group.slides.count) slides")
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
@@ -533,6 +546,22 @@ struct PostRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// The number of slides in the corner of a slideshow's cover.
+struct SlideCountStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 2) {
+            configuration.icon
+            configuration.title
+        }
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .background(.black.opacity(0.6), in: Capsule())
+        .padding(4)
     }
 }
 
@@ -567,6 +596,7 @@ struct StateBadge: View {
         if group.needsManualPost && [.postedManually, .published].contains(group.state) {
             return ("Post by hand", .orange)
         }
+        if group.isInTikTokInbox && group.state == .published { return ("In TikTok inbox", .orange) }
         return switch group.state {
         case .queued: ("Scheduled", .blue)
         case .draft: ("Draft", .gray)
@@ -608,7 +638,7 @@ struct Thumbnail: View {
                 if let cover {
                     Image(uiImage: cover).resizable().scaledToFill().transition(.opacity)
                 } else {
-                    Image(systemName: "play.rectangle").foregroundStyle(.secondary)
+                    Image(systemName: source.video == nil ? "photo" : "play.rectangle").foregroundStyle(.secondary)
                 }
             }
             .clipped()

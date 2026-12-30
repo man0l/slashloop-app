@@ -182,10 +182,11 @@ final class ReelShareTests: XCTestCase {
 
     func testOnlyShareSheetHandoffsCarryTheFile() {
         let file = URL(fileURLWithPath: "/tmp/reel.mp4")
-        XCTAssertEqual(ReelShare.Handoff.shareSheet(file, .youtube).file, file)
-        XCTAssertEqual(ReelShare.Handoff.notInstalled(file, .tiktok).file, file)
-        XCTAssertNil(ReelShare.Handoff.app(.tiktok).file)
-        XCTAssertNil(ReelShare.Handoff.reelsEditor.file)
+        XCTAssertEqual(ReelShare.Handoff.shareSheet(file, .youtube).files, [file])
+        XCTAssertEqual(ReelShare.Handoff.notInstalled([file, file], .tiktok).files, [file, file])
+        XCTAssertEqual(ReelShare.Handoff.app(.tiktok).files, [])
+        XCTAssertEqual(ReelShare.Handoff.reelsEditor.files, [])
+        XCTAssertEqual(ReelShare.Handoff.tiktokInbox.files, [])
     }
 
     func testEveryPlatformHasAnAppToOpen() {
@@ -222,6 +223,7 @@ final class ReelShareTests: XCTestCase {
     func testCacheFileKeepsAVideoExtension() {
         XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/a.mov")!).pathExtension, "mov")
         XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/stream?id=1")!).pathExtension, "mp4")
+        XCTAssertEqual(VideoCache.localURL(for: URL(string: "https://cdn.test/slide.JPG")!).pathExtension, "jpg")
     }
 }
 
@@ -235,12 +237,15 @@ final class DemoTests: XCTestCase {
         let groups = DemoData.calendar().groups
         XCTAssertFalse(groups.filter(\.isPending).isEmpty)
         XCTAssertFalse(groups.filter(\.isDone).isEmpty)
+        XCTAssertTrue(groups.contains(where: \.isSlideshow))
         for group in groups {
-            let video = try XCTUnwrap(group.video.flatMap { URL(string: $0.url) })
-            XCTAssertTrue(video.isFileURL, group.groupId)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: video.path()), group.groupId)
-            // A bundled reel is used in place: no download, no cache copy.
-            XCTAssertEqual(VideoCache.cached(video), video)
+            let files = group.isSlideshow ? group.slides : [try XCTUnwrap(group.video.flatMap { URL(string: $0.url) })]
+            for file in files {
+                XCTAssertTrue(file.isFileURL, group.groupId)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path()), group.groupId)
+                // A bundled reel is used in place: no download, no cache copy.
+                XCTAssertEqual(VideoCache.cached(file), file)
+            }
         }
     }
 
@@ -474,6 +479,151 @@ final class ManualPostTests: XCTestCase {
 
         let many = (0..<100).map { group("g\($0)", at: 1_900_000_100 + Double($0), rows: [("instagram", "MANUAL", true)]) }
         XCTAssertEqual(PostReminders.plan(many, now: now).count, PostReminders.limit)
+    }
+}
+
+/// TikTok slideshows: in the queue with their slides, before and after slashloop
+/// drops them in the TikTok inbox.
+@MainActor
+final class SlideshowTests: XCTestCase {
+    private static let inbox = "https://www.tiktok.com/messages"
+
+    override func setUp() async throws { InboxPosts.reset() }
+    override func tearDown() async throws { InboxPosts.reset() }
+
+    private func slideshow(_ id: String = "g", at date: TimeInterval = 1_900_000_000, state: PostGroup.State = .queued, row: String = "QUEUE",
+                           link: String? = nil, provider: String = "tiktok", slides: Int = 3) -> PostGroup {
+        PostGroup(groupId: id, publishDate: date, content: "Hook line",
+                  media: (0..<slides).map { Media(type: "image", url: "https://cdn.test/\(id)-\($0).jpg", thumbnail: nil, alt: nil) }, state: state,
+                  posts: [Post(id: "\(id)-1", provider: provider, account: .init(id: "a", name: "Sloane", profile: "Sloane", picture: nil),
+                               state: row, releaseUrl: link, error: nil, needsReconnect: nil)])
+    }
+
+    func testOnlyPicturesForTikTokAreASlideshow() {
+        let scheduled = slideshow()
+        XCTAssertTrue(scheduled.isSlideshow)
+        XCTAssertEqual(scheduled.slides.map(\.lastPathComponent), ["g-0.jpg", "g-1.jpg", "g-2.jpg"], "in order")
+        XCTAssertEqual(scheduled.coverSource, CoverSource(image: scheduled.slides[0], video: nil))
+        XCTAssertFalse(slideshow(provider: "pinterest").isSlideshow)
+        XCTAssertFalse(slideshow(slides: 0).isSlideshow)
+
+        let reel = PostGroup(groupId: "r", publishDate: 1, content: "", media: [Media(type: "video", url: "https://cdn.test/a.mp4", thumbnail: nil, alt: nil)],
+                             state: .queued, posts: scheduled.posts)
+        XCTAssertFalse(reel.isSlideshow)
+        XCTAssertEqual(Platform.choices(for: scheduled), [.tiktok], "YouTube takes no slideshow")
+        XCTAssertEqual(Platform.choices(for: reel), Platform.allCases)
+    }
+
+    func testASlideshowInTheTikTokInboxIsStillToPost() {
+        let delivered = slideshow(state: .published, row: "PUBLISHED", link: Self.inbox)
+        XCTAssertTrue(delivered.isInTikTokInbox)
+        XCTAssertTrue(delivered.isPending)
+        XCTAssertFalse(delivered.isDone)
+        XCTAssertFalse(delivered.isScheduled, "no Draft swipe: it already left slashloop")
+        XCTAssertEqual(StateBadge.label(delivered).0, "In TikTok inbox")
+        XCTAssertEqual(Platform.tiktok.status(in: delivered), .inInbox(["@Sloane"]))
+
+        // slashloop found the post on the account, or you said you posted it.
+        for posted in [slideshow(state: .published, row: "PUBLISHED", link: "https://www.tiktok.com/@sloane/video/1"), delivered.postedFromTikTokInbox()] {
+            XCTAssertFalse(posted.isPending)
+            XCTAssertTrue(posted.isDone)
+            XCTAssertEqual(StateBadge.label(posted).0, "Published")
+            XCTAssertEqual(Platform.tiktok.status(in: posted), .posted)
+        }
+    }
+
+    func testAScheduledSlideshowCanBePostedFromThePhone() {
+        let scheduled = slideshow()
+        XCTAssertFalse(scheduled.isInTikTokInbox)
+        XCTAssertTrue(scheduled.isPending)
+        XCTAssertEqual(Platform.tiktok.status(in: scheduled), .scheduled(["@Sloane"]))
+        XCTAssertEqual(ReelShare.Step.download.title(.tiktok, slides: 3), "Downloading 3 slides")
+        XCTAssertEqual(ReelShare.Step.download.title(.tiktok), "Downloading video")
+    }
+
+    func testTheFirstSlideIsTheNewestPhoto() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let dates = ReelShare.slideDates(3, now: now)
+        XCTAssertEqual(dates.first, now)
+        XCTAssertEqual(dates, dates.sorted(by: >), "a newest-first photo picker shows them 1, 2, 3")
+        XCTAssertEqual(Set(dates).count, 3)
+
+        // Saved again once another post's files came after them.
+        XCTAssertTrue(ReelShare.canReuse(isSlideshow: true, groupId: "g", lastSaved: "g"))
+        XCTAssertFalse(ReelShare.canReuse(isSlideshow: true, groupId: "g", lastSaved: "other"))
+        XCTAssertTrue(ReelShare.canReuse(isSlideshow: false, groupId: "g", lastSaved: "other"))
+    }
+
+    func testAnInboxSlideshowLeavesToPostOnceYouPostIt() async throws {
+        UserDefaults.standard.set(true, forKey: "demoInbox")
+        defer { UserDefaults.standard.removeObject(forKey: "demoInbox") }
+        DemoData.reset()
+        let session = SessionStore()
+        session.startDemo()
+        let model = QueueModel()
+        await model.load(session)
+        let delivered = try XCTUnwrap(model.items(for: .toPost).first(where: \.isSlideshow))
+
+        InboxPosts.add(delivered.groupId)
+        model.markedPosted(delivered.groupId)
+        XCTAssertFalse(model.items(for: .toPost).contains { $0.groupId == delivered.groupId })
+        await model.load(session)
+        XCTAssertTrue(model.items(for: .posted).contains { $0.groupId == delivered.groupId }, "also before slashloop finds the post")
+    }
+
+    // MARK: Slides on the phone
+
+    /// Answers the first slide last, and counts the downloads.
+    private actor Server {
+        private(set) var calls = 0
+        let missing: String?
+
+        init(missing: String? = nil) { self.missing = missing }
+
+        func file(_ slide: URL) async throws -> URL {
+            calls += 1
+            if slide.lastPathComponent == missing { throw ShareError.download(404) }
+            if slide.lastPathComponent.hasSuffix("-0.jpg") { try await Task.sleep(for: .milliseconds(80)) }
+            return URL(fileURLWithPath: "/tmp/\(slide.lastPathComponent)")
+        }
+    }
+
+    func testSlidesComeBackInOrderAndDownloadOnce() async throws {
+        let server = Server()
+        let cache = SlideCache { try await server.file($0) }
+        let slides = slideshow(slides: 5).slides
+        async let first = cache.files(slides)
+        async let second = cache.files([slides[0]])
+        let (all, one) = try await (first, second)
+        XCTAssertEqual(all.map(\.lastPathComponent), slides.map(\.lastPathComponent))
+        XCTAssertEqual(one.map(\.lastPathComponent), ["g-0.jpg"])
+        let calls = await server.calls
+        XCTAssertEqual(calls, 5, "a slide asked for twice at once is one download")
+    }
+
+    func testAMissingSlideIsNamed() async {
+        let server = Server(missing: "g-1.jpg")
+        let cache = SlideCache { try await server.file($0) }
+        do {
+            _ = try await cache.files(slideshow().slides)
+            XCTFail("a slideshow with a slide missing must not go out")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, ShareError.slide(2, 404).errorDescription)
+        }
+    }
+
+    func testDownloadsTheSlideshowsComingUp() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let day: TimeInterval = 86_400
+        let groups = [
+            slideshow("tomorrow", at: 1_900_000_000 + day),
+            slideshow("tonight", at: 1_900_003_600),
+            slideshow("inbox", at: 1_900_000_000 - 3600, state: .published, row: "PUBLISHED", link: Self.inbox),
+            slideshow("posted", at: 1_900_003_600, state: .published, row: "PUBLISHED", link: "https://www.tiktok.com/@sloane/video/1"),
+            slideshow("nextWeek", at: 1_900_000_000 + 7 * day),
+            slideshow("undated", at: 0, state: .draft, row: "DRAFT"),
+        ]
+        XCTAssertEqual(SlideCache.upcoming(groups, now: now).map(\.groupId), ["inbox", "tonight", "tomorrow"])
     }
 }
 
