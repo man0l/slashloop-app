@@ -30,6 +30,13 @@ account) is under **Posted**. At each such reel's time the app sends a **Time to
 rebuilt from the feed whenever today's queue loads, so changes made on the web reach them the next
 time the app opens.
 
+**Settings → Posts to see** picks what the queue holds: every account, only the accounts this login
+connected (the default for an invited login), or chosen **lanes** (slashloop's `lane:<name>` tag on
+connected accounts). A lane shows whichever login connected its accounts, so one login covers accounts
+connected with several emails. Every lane in the queue sends reminders unless its switch under
+**Notifications** is off. The choices are kept on the phone and cleared on sign-out. The feed does the
+narrowing: `GET /api/social/posts?lane=calmexam&lane=sloane&include=lanes`.
+
 The queue opens on **today** (plus anything still overdue). The small date bar switches days.
 Swipe a reel either way to move it between **Draft** (slashloop won't auto-publish it) and
 **Scheduled** (`PATCH /api/social/posts?id=<group>` with `{ state: "DRAFT" }` or

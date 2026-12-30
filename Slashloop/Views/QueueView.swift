@@ -38,7 +38,9 @@ final class QueueModel {
             let from = min(calendar.date(byAdding: .day, value: -Self.pagesBefore, to: day)!, now - Self.lookBack)
             let to = calendar.date(byAdding: .day, value: Self.pagesAfter + 1, to: day)!
             let response = try await SlashloopAPI(session: session).posts(from: from, to: to)
-            if !session.isDemo { AccountScope.remember(response.accountsFilter) }
+            // Another day or other lanes were picked meanwhile: that load fills the queue.
+            try Task.checkCancellation()
+            if !session.isDemo { AccountScope.remember(response) }
             var seen = Set<String>()
             let all = (response.groups + response.drafts).filter { seen.insert($0.groupId).inserted }
             withAnimation(.snappy) {
@@ -180,7 +182,15 @@ struct QueueView: View {
     @State private var confirmingDelete = false
     @AppStorage(AppTime.key) private var timeZone = ""
     @AppStorage(AccountScope.onlyMineKey) private var onlyMine = true
+    @AppStorage(AccountScope.shownKey) private var shownLanes = LaneSet()
     @Namespace private var zoom
+
+    /// What the loaded feed depends on; a change loads it again.
+    private struct Feed: Equatable {
+        let day: Date
+        let onlyMine: Bool
+        let lanes: LaneSet
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -268,9 +278,10 @@ struct QueueView: View {
             .onChange(of: model.day) { selection = nil }
             // A new time zone moves where days start: back to its today.
             .onChange(of: timeZone) { model.day = AppTime.calendar.startOfDay(for: Date()) }
-            // "Only my accounts" changes which reels the feed holds.
-            .onChange(of: onlyMine) { Task { await model.load(session) } }
-            .task(id: model.day) {
+            // Other accounts to see: back to today, whose load also rebuilds the reminders.
+            .onChange(of: onlyMine) { model.day = AppTime.calendar.startOfDay(for: Date()) }
+            .onChange(of: shownLanes) { model.day = AppTime.calendar.startOfDay(for: Date()) }
+            .task(id: Feed(day: model.day, onlyMine: onlyMine, lanes: shownLanes)) {
                 await model.load(session)
                 Screenshots.open(model: model, filter: &filter, path: &path, selection: &selection)
                 openFromReminder()
@@ -407,9 +418,10 @@ struct QueueView: View {
             ContentUnavailableView(
                 filter == .toPost ? "Nothing to post" : "Nothing posted",
                 systemImage: filter == .toPost ? "checkmark.seal" : "tray",
-                description: Text(filter == .toPost
+                description: Text((filter == .toPost
                     ? "Reels you schedule in slashloop for this day show up here, ready to post."
                     : "Reels posted on this day show up here.")
+                    + (session.isDemo || shownLanes.isEmpty ? "" : " You see the lanes you picked in Settings."))
             )
         }
     }
@@ -509,6 +521,12 @@ struct PostRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .accessibilityLabel(Provider.name(provider))
+                    }
+                    if !group.lanes.isEmpty {
+                        Text(group.lanes.joined(separator: ", "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     StateBadge(group: group)
                 }

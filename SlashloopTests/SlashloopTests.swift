@@ -81,13 +81,57 @@ final class ModelTests: XCTestCase {
         defer { defaults.set(saved, forKey: AccountScope.onlyMineKey) }
         defaults.removeObject(forKey: AccountScope.onlyMineKey)
         XCTAssertTrue(AccountScope.onlyMine)
-        XCTAssertEqual(AccountScope.queryItems(), [URLQueryItem(name: "accounts", value: "mine")])
-        XCTAssertEqual(AccountScope.queryItems(onlyMine: false), [])
+        let list = URLQueryItem(name: "include", value: "lanes")
+        XCTAssertEqual(AccountScope.queryItems(shown: LaneSet()), [URLQueryItem(name: "accounts", value: "mine"), list])
+        XCTAssertEqual(AccountScope.queryItems(onlyMine: false, shown: LaneSet()), [list])
 
-        AccountScope.remember(feed.accountsFilter)
+        AccountScope.remember(feed)
         XCTAssertTrue(defaults.bool(forKey: AccountScope.availableKey))
-        AccountScope.remember(nil)
+        AccountScope.remember(CalendarResponse(groups: [], drafts: []))
         XCTAssertFalse(defaults.bool(forKey: AccountScope.availableKey))
+    }
+
+    func testPickedLanesReplaceOnlyMyAccounts() throws {
+        // Signed in with the email that connected calmexam; sloane came from another one.
+        let json = """
+        {"groups":[],"drafts":[],"accountsFilter":{"available":true,"applied":false},
+         "lanes":[{"lane":"calmexam","accounts":[{"id":"1","provider":"instagram","profile":"calmexam","name":"SAT","mine":true},
+                                                 {"id":"2","provider":"youtube","profile":"CalmExam","name":null,"mine":true}]},
+                  {"lane":"sloane","accounts":[{"id":"3","provider":"tiktok","profile":null,"name":"Sloane","mine":false}]},
+                  {"lane":null,"accounts":[{"id":"4","provider":"tiktok","profile":"x","name":null,"mine":false}]}]}
+        """
+        let lanes = try XCTUnwrap(JSONDecoder().decode(CalendarResponse.self, from: Data(json.utf8)).lanes)
+        XCTAssertEqual(lanes.map(\.title), ["calmexam", "sloane", "No lane"])
+        XCTAssertEqual(lanes.map(\.handles), ["calmexam", "Sloane", "x"])
+
+        let picked = LaneSet(["sloane", "calmexam"])
+        XCTAssertEqual(AccountScope.queryItems(onlyMine: true, shown: picked), [
+            URLQueryItem(name: "lane", value: "calmexam"), URLQueryItem(name: "lane", value: "sloane"), URLQueryItem(name: "include", value: "lanes"),
+        ])
+        func inQueue(_ shown: LaneSet, onlyMine: Bool) -> [String] {
+            AccountScope.inQueue(lanes, shown: shown, onlyMine: onlyMine).map(\.id)
+        }
+        XCTAssertEqual(inQueue(picked, onlyMine: true), ["calmexam", "sloane"])
+        XCTAssertEqual(inQueue(LaneSet(), onlyMine: true), ["calmexam"])
+        XCTAssertEqual(inQueue(LaneSet(), onlyMine: false), ["calmexam", "sloane", ""])
+    }
+
+    func testLaneChoices() {
+        let none = Lane(lane: nil, accounts: [])
+        let calm = Lane(lane: "calmexam", accounts: [])
+        XCTAssertEqual(AccountScope.choices([none], shown: LaneSet()), [], "a team without lanes has nothing to pick")
+        XCTAssertEqual(AccountScope.choices([calm, none], shown: LaneSet()), [calm, none])
+        // A picked lane that was renamed since can still be unpicked.
+        XCTAssertEqual(AccountScope.choices([calm], shown: LaneSet(["old"])).map(\.id), ["calmexam", "old"])
+    }
+
+    func testLaneSetSurvivesStorage() {
+        var set = LaneSet(["sloane", ""])
+        XCTAssertEqual(LaneSet(rawValue: set.rawValue), set)
+        set.set("sloane", false)
+        XCTAssertEqual(LaneSet(rawValue: set.rawValue), LaneSet([""]))
+        XCTAssertEqual(LaneSet(rawValue: LaneSet().rawValue), LaneSet())
+        XCTAssertNil(LaneSet(rawValue: "not json"))
     }
 
     func testMediaWithoutATypeFallsBackToTheExtension() {
@@ -349,6 +393,33 @@ final class ManualPostTests: XCTestCase {
             Post(id: "\(id)-\(provider)", provider: provider, account: .init(id: provider, name: "Axend", profile: "axend", picture: nil),
                  state: rowState, releaseUrl: nil, error: nil, needsReconnect: nil, unposted: unposted)
         })
+    }
+
+    /// A reel to post by hand on one account of each lane (nil: an account without one).
+    private func reel(_ id: String, at date: TimeInterval, lanes: [String?]) -> PostGroup {
+        PostGroup(groupId: id, publishDate: date, content: "Hook line", media: [], state: .postedManually, posts: lanes.enumerated().map { index, lane in
+            let provider = ["instagram", "tiktok", "youtube"][index]
+            return Post(id: "\(id)-\(index)", provider: provider, account: .init(id: "\(id)-\(index)", name: nil, profile: nil, picture: nil, lane: lane),
+                        state: "MANUAL", releaseUrl: nil, error: nil, needsReconnect: nil, unposted: true)
+        })
+    }
+
+    func testRemindersSkipMutedLanesAndNameTheirLane() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let groups = [
+            reel("calm", at: 1_900_000_100, lanes: ["calmexam"]),
+            reel("sloane", at: 1_900_000_200, lanes: ["sloane"]),
+            reel("both", at: 1_900_000_300, lanes: ["calmexam", "sloane"]),
+            reel("none", at: 1_900_000_400, lanes: [nil]),
+        ]
+        let all = PostReminders.plan(groups, now: now)
+        XCTAssertEqual(all.map(\.groupId), ["calm", "sloane", "both", "none"])
+        XCTAssertEqual(all.map(\.lanes), ["calmexam", "sloane", "calmexam, sloane", ""])
+
+        let quieter = PostReminders.plan(groups, muted: LaneSet(["calmexam", ""]), now: now)
+        XCTAssertEqual(quieter.map(\.groupId), ["sloane", "both"])
+        XCTAssertEqual(quieter[1].title, "Time to post on TikTok", "only the lane that isn't muted")
+        XCTAssertEqual(quieter[1].lanes, "sloane")
     }
 
     func testAPlannedManualReelIsStillToPost() throws {

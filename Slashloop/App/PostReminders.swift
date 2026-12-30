@@ -5,6 +5,7 @@ import UserNotifications
 /// posted by hand: one local notification at each reel's time. They're
 /// rebuilt from the feed every time today's queue loads, so a reel marked
 /// posted, moved or deleted (here or on the web) drops its reminder then.
+/// Lanes that aren't in the queue, or are switched off in Settings, send none.
 /// Tapping one opens the reel.
 @Observable
 final class PostReminders: NSObject, UNUserNotificationCenterDelegate {
@@ -26,36 +27,68 @@ final class PostReminders: NSObject, UNUserNotificationCenterDelegate {
         let groupId: String
         let date: Date
         let title: String
+        /// The lanes it's for, so you know which account to post on.
+        let lanes: String
         let body: String
     }
 
+    /// What the last sync was built from; nil until today's queue has loaded.
+    @ObservationIgnored private var groups: [PostGroup]?
+    @ObservationIgnored private var rebuilding: Task<Void, Never>?
+
     /// The reminders `groups` call for: reels still waiting to be posted by
-    /// hand, with a time after `now`, soonest first.
-    static func plan(_ groups: [PostGroup], now: Date = Date()) -> [Reminder] {
+    /// hand on a lane that isn't `muted`, with a time after `now`, soonest first.
+    static func plan(_ groups: [PostGroup], muted: LaneSet = LaneSet(), now: Date = Date()) -> [Reminder] {
         let due = groups
-            .filter { $0.needsManualPost }
-            .compactMap { group in group.date.map { (group, $0) } }
-            .filter { $0.1 > now }
-            .sorted { $0.1 < $1.1 }
+            .compactMap { group -> (group: PostGroup, date: Date, posts: [Post])? in
+                let posts = group.posts.filter { $0.isManualToPost && !muted.contains($0.account.lane ?? "") }
+                guard let date = group.date, date > now, !posts.isEmpty else { return nil }
+                return (group, date, posts)
+            }
+            .sorted { $0.date < $1.date }
             .prefix(limit)
-        return due.map { group, date in
-            let platforms = Set(group.posts.filter(\.isManualToPost).map { Provider.name($0.provider) }).sorted()
+        return due.map { group, date, posts in
+            let platforms = Set(posts.map { Provider.name($0.provider) }).sorted()
             let hook = group.content.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return Reminder(
                 id: prefix + group.groupId,
                 groupId: group.groupId,
                 date: date,
                 title: "Time to post on \(platforms.joined(separator: ", "))",
+                lanes: Set(posts.compactMap(\.account.lane)).sorted().joined(separator: ", "),
                 body: hook.isEmpty ? "Your reel is ready to post by hand." : hook
             )
         }
     }
 
-    /// Replaces the pending reminders with the ones `groups` call for. Asks
-    /// for permission the first time there's something to remind about.
+    /// Replaces the pending reminders with the ones `groups` call for.
+    @MainActor
     func sync(_ groups: [PostGroup]) async {
+        self.groups = groups
+        await resync()
+    }
+
+    /// Rebuilds the reminders after a change in Settings. One rebuild at a
+    /// time, so the last change wins.
+    @MainActor
+    func resync() async {
+        let previous = rebuilding
+        let task = Task {
+            await previous?.value
+            await rebuild()
+        }
+        rebuilding = task
+        await task.value
+    }
+
+    /// Asks for permission the first time there's something to remind about.
+    @MainActor
+    private func rebuild() async {
+        guard Self.isEnabled else { return await clear() }
+        // Nothing loaded yet: leave what's pending; the queue's load rebuilds it.
+        guard let groups else { return }
         let center = UNUserNotificationCenter.current()
-        let reminders = Self.isEnabled ? Self.plan(groups) : []
+        let reminders = Self.plan(groups, muted: AccountScope.muted)
         var status = await center.notificationSettings().authorizationStatus
         if status == .notDetermined, !reminders.isEmpty {
             _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
@@ -66,6 +99,7 @@ final class PostReminders: NSObject, UNUserNotificationCenterDelegate {
         for reminder in reminders {
             let content = UNMutableNotificationContent()
             content.title = reminder.title
+            content.subtitle = reminder.lanes
             content.body = reminder.body
             content.sound = .default
             content.userInfo = ["groupId": reminder.groupId]
@@ -77,14 +111,17 @@ final class PostReminders: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Drops one reel's reminder (marked posted, deleted).
+    /// Drops one reel's reminder (marked posted, deleted), for later rebuilds too.
+    @MainActor
     func cancel(_ groupIds: some Sequence<String>) {
-        let ids = groupIds.map { Self.prefix + $0 }
+        let dropped = Set(groupIds)
+        groups?.removeAll { dropped.contains($0.groupId) }
+        let ids = dropped.map { Self.prefix + $0 }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     }
 
-    /// Drops every reminder (signed out, switched off).
-    func clear() async {
+    /// Drops every reminder.
+    private func clear() async {
         let center = UNUserNotificationCenter.current()
         let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(Self.prefix) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
