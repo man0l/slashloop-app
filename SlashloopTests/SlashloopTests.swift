@@ -599,4 +599,141 @@ final class CoverCacheTests: XCTestCase {
         let calls = await offline.calls
         XCTAssertEqual(calls, 0)
     }
+
+    // MARK: Small covers
+
+    private let hostedVideo = URL(string: "https://media.slashloop.dev/w/reel.mp4")!
+    private let hostedThumbnail = URL(string: "https://media.slashloop.dev/w/reel.jpg")!
+
+    /// Remembers what was asked for, and answers or refuses.
+    private actor Server {
+        private(set) var asked: [URL] = []
+        private let refuse: @Sendable (URL) -> Bool
+        private let wait: Duration
+
+        init(wait: Duration = .zero, refuse: @escaping @Sendable (URL) -> Bool = { _ in false }) {
+            self.refuse = refuse
+            self.wait = wait
+        }
+
+        func picture(_ url: URL) async throws -> UIImage {
+            asked.append(url)
+            try await Task.sleep(for: wait)
+            if refuse(url) { throw CoverCache.Unusable() }
+            return UIGraphicsImageRenderer(size: CGSize(width: 9, height: 16)).image { $0.fill(CGRect(x: 0, y: 0, width: 9, height: 16)) }
+        }
+    }
+
+    private func makeCache(_ server: Server, frames: Server, headStart: Duration = .seconds(30)) -> CoverCache {
+        CoverCache(directory: directory, retryDelay: .zero, headStart: headStart,
+                   download: { try await server.picture($0) }, frame: { try await frames.picture($0) })
+    }
+
+    func testCloudflareShrinksOnlySlashloopsOwnMedia() {
+        XCTAssertEqual(CoverSource(image: hostedThumbnail, video: hostedVideo).small?.absoluteString,
+                       "https://media.slashloop.dev/cdn-cgi/image/width=360,quality=75,format=jpeg,fit=scale-down/https://media.slashloop.dev/w/reel.jpg")
+        XCTAssertEqual(CoverSource(image: nil, video: hostedVideo).small?.absoluteString,
+                       "https://media.slashloop.dev/cdn-cgi/media/mode=frame,time=0s,width=360,format=jpg/https://media.slashloop.dev/w/reel.mp4")
+        XCTAssertNil(CoverSource(image: thumbnail, video: video).small, "kept elsewhere")
+        XCTAssertNil(CoverSource(image: nil, video: URL(fileURLWithPath: "/demo.mp4")).small, "a demo reel")
+        XCTAssertNil(CoverSource(image: nil, video: nil).small)
+    }
+
+    func testTheSmallCoverIsEnough() async {
+        for source in [CoverSource(image: hostedThumbnail, video: hostedVideo), CoverSource(image: nil, video: hostedVideo)] {
+            let server = Server(), frames = Server()
+            let cache = makeCache(server, frames: frames, headStart: .milliseconds(300))
+            let cover = await cache.load(source)
+            XCTAssertNotNil(cover)
+            XCTAssertNotNil(cache.inMemory(source))
+            try? await Task.sleep(for: .milliseconds(500))
+            let asked = await (server.asked, frames.asked)
+            XCTAssertEqual(asked.0, [source.small!])
+            XCTAssertEqual(asked.1, [], "nothing more after the head start")
+        }
+    }
+
+    func testWithoutCloudflareTheThumbnailItselfIsUsed() async {
+        let source = CoverSource(image: hostedThumbnail, video: hostedVideo)
+        let server = Server { $0.path().hasPrefix("/cdn-cgi/") }, frames = Server()
+        let cover = await makeCache(server, frames: frames).load(source)
+        XCTAssertNotNil(cover)
+        let asked = await (server.asked, frames.asked)
+        XCTAssertEqual(asked.0, [source.small!, hostedThumbnail])
+        XCTAssertEqual(asked.1, [])
+    }
+
+    func testTheVideoWinsWhileCloudflareIsStillMakingTheCover() async {
+        let source = CoverSource(image: nil, video: hostedVideo)
+        let server = Server(wait: .seconds(60)), frames = Server()
+        let start = ContinuousClock.now
+        let cover = await makeCache(server, frames: frames, headStart: .milliseconds(50)).load(source)
+        XCTAssertNotNil(cover)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(20), "doesn't wait for the slower one")
+        let asked = await frames.asked
+        XCTAssertEqual(asked, [hostedVideo])
+    }
+
+    func testNoCoverAnywhereGivesUp() async {
+        let server = Server { _ in true }, frames = Server { _ in true }
+        let cover = await makeCache(server, frames: frames, headStart: .zero).load(CoverSource(image: nil, video: hostedVideo))
+        XCTAssertNil(cover)
+    }
+
+    func testACoverSavedByAnEarlierVersionIsKept() async {
+        let source = CoverSource(image: nil, video: hostedVideo)
+        _ = await makeCache(Server { _ in true }, frames: Server(), headStart: .zero).load(source)
+        let server = Server(), frames = Server()
+        let cache = makeCache(server, frames: frames)
+        await cache.prefetch([source])
+        let cover = await cache.load(source)
+        XCTAssertNotNil(cover)
+        let asked = await (server.asked, frames.asked)
+        XCTAssertEqual(asked.0, [])
+        XCTAssertEqual(asked.1, [])
+    }
+
+    func testAThumbnailAddedLaterReplacesTheVideosFrame() async {
+        let server = Server(), frames = Server()
+        let cache = makeCache(server, frames: frames)
+        _ = await cache.load(CoverSource(image: nil, video: hostedVideo))
+        let updated = CoverSource(image: hostedThumbnail, video: hostedVideo)
+        _ = await cache.load(updated)
+        let asked = await server.asked
+        XCTAssertEqual(asked.last, updated.small)
+    }
+
+    func testPrefetchGetsSmallCoversOnly() async {
+        let sources = (0..<30).map { CoverSource(image: nil, video: URL(string: "https://media.slashloop.dev/w/\($0).mp4")!) }
+        let server = Server(), frames = Server()
+        let cache = makeCache(server, frames: frames)
+        await cache.prefetch(sources + [CoverSource(image: nil, video: video)])
+        XCTAssertTrue(sources.allSatisfy { cache.inMemory($0) != nil })
+        await cache.prefetch(sources)
+        let asked = await (server.asked, frames.asked)
+        XCTAssertEqual(Set(asked.0), Set(sources.compactMap(\.small)))
+        XCTAssertEqual(asked.0.count, 30, "each once")
+        XCTAssertEqual(asked.1, [])
+    }
+
+    @MainActor
+    func testCoversAheadStartNearTheDay() {
+        func reel(_ id: String, at date: TimeInterval, video: String? = nil) -> PostGroup {
+            PostGroup(groupId: id, publishDate: date, content: "", state: .queued, posts: [], video: video ?? id)
+        }
+        let day = Date(timeIntervalSince1970: 1_900_000_000)
+        let groups = [reel("far", at: 1_900_900_000), reel("before", at: 1_899_990_000), reel("today", at: 1_900_003_600),
+                      reel("undated", at: 0), reel("again", at: 1_900_950_000, video: "today")]
+        let names = QueueModel.coversAhead(of: groups, around: day).map { $0.video?.deletingPathExtension().lastPathComponent }
+        XCTAssertEqual(names, ["undated", "today", "before", "far"])
+        XCTAssertEqual(QueueModel.coversAhead(of: groups, around: day, limit: 2).count, 2)
+    }
+}
+
+private extension PostGroup {
+    init(groupId: String, publishDate: TimeInterval, content: String, state: State, posts: [Post], video: String) {
+        self.init(groupId: groupId, publishDate: publishDate, content: content,
+                  media: [Media(type: "video", url: "https://media.slashloop.dev/w/\(video).mp4", thumbnail: nil, alt: nil)],
+                  state: state, posts: posts)
+    }
 }
