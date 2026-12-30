@@ -24,8 +24,8 @@ struct PostDetailView: View {
     @State private var postedTo: Platform?
     /// Back from the TikTok inbox: ask whether the draft went out.
     @State private var confirmingInbox = false
-    /// Every slide is on the phone, so posting starts right away.
-    @State private var slidesReady = false
+    /// Whether every slide is on the phone, so posting starts right away; nil while they download.
+    @State private var slidesReady: Bool?
 
     var body: some View {
         ScrollView {
@@ -120,14 +120,21 @@ struct PostDetailView: View {
         if group.isSlideshow {
             VStack(alignment: .leading, spacing: 10) {
                 SlideStrip(slides: group.slides)
-                Label(slidesReady ? "\(slideCount), ready on this iPhone" : "Getting \(slideCount) ready…",
-                      systemImage: slidesReady ? "checkmark.circle.fill" : "arrow.down.circle")
+                slidesLabel
                     .contentTransition(.symbolEffect(.replace))
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(slidesReady ? Color.green : Color.secondary)
             }
         } else {
             reelPreview
+        }
+    }
+
+    @ViewBuilder
+    private var slidesLabel: some View {
+        switch slidesReady {
+        case true?: Label("\(slideCount), ready on this iPhone", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case false?: Label("Couldn't download every slide. Posting tries again.", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        case nil: Label("Getting \(slideCount) ready…", systemImage: "arrow.down.circle").foregroundStyle(.secondary)
         }
     }
 
@@ -491,13 +498,15 @@ struct SlideStrip: View {
     }
 }
 
+/// One slide, from the file that gets posted: the list's small covers are too
+/// coarse to read.
 struct SlideImage: View {
-    let source: CoverSource
+    let slide: URL
     @State private var image: UIImage?
 
     init(slide: URL) {
-        source = CoverSource(image: slide, video: nil)
-        _image = State(initialValue: CoverCache.shared.inMemory(source))
+        self.slide = slide
+        _image = State(initialValue: VideoCache.cached(slide).flatMap { CoverCache.shared.inMemory(CoverSource(image: $0, video: nil)) })
     }
 
     var body: some View {
@@ -511,8 +520,9 @@ struct SlideImage: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .task(id: source) {
-            if let loaded = await CoverCache.shared.load(source) { image = loaded }
+        .task(id: slide) {
+            guard let file = try? await SlideCache.shared.files([slide]).first else { return }
+            if let loaded = await CoverCache.shared.load(CoverSource(image: file, video: nil)) { image = loaded }
         }
     }
 }

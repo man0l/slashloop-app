@@ -147,7 +147,7 @@ Slashloop/
   App/      entry point, config
   Auth/     Supabase session, Keychain, QR/PKCE pairing, web sign-in
   API/      scheduler feed + "mark posted"
-  Share/    video, slide and cover caches, platforms, Save → Copy caption → Open Instagram / TikTok / YouTube
+  Share/    video, slide and cover caches (small covers come from Cloudflare), platforms, Save → Copy caption → Open Instagram / TikTok / YouTube
   Views/    login, QR scanner, queue, post detail, mark-posted sheet, settings
 SlashloopTests/
 ```

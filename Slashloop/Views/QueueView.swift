@@ -12,6 +12,8 @@ final class QueueModel {
 
     private(set) var groups: [PostGroup] = []
     private(set) var loaded = false
+    /// Covers to fetch before anyone scrolls to them.
+    private(set) var coversAhead: [CoverSource] = []
     var errorMessage: String?
     /// A swipe or delete that didn't go through.
     var actionError: ActionError?
@@ -49,6 +51,7 @@ final class QueueModel {
                 loaded = true
                 errorMessage = nil
             }
+            coversAhead = Self.coversAhead(of: groups, around: day)
             // Today's load covers every reel still ahead (the next month), so it
             // rebuilds the "time to post" reminders.
             if isToday && !session.isDemo { await PostReminders.shared.sync(groups) }
@@ -60,6 +63,15 @@ final class QueueModel {
                 loaded = true
             }
         }
+    }
+
+    /// The reels closest to `day`, whichever tab they're under. At up to 30 KB
+    /// each that's 2 or 3 MB the first time, then only what's new.
+    static func coversAhead(of groups: [PostGroup], around day: Date, limit: Int = 80) -> [CoverSource] {
+        // A reel without a time is listed under every day.
+        func distance(_ group: PostGroup) -> TimeInterval { group.date.map { abs($0.timeIntervalSince(day)) } ?? 0 }
+        var seen = Set<CoverSource>()
+        return Array(groups.sorted { distance($0) < distance($1) }.map(\.coverSource).filter { seen.insert($0).inserted }.prefix(limit))
     }
 
     func items(for filter: Filter) -> [PostGroup] {
@@ -292,6 +304,7 @@ struct QueueView: View {
             }
             // Slides download ahead of time, so they're there when you open or post one.
             .task(id: SlideCache.upcoming(model.groups).map(\.groupId)) { await SlideCache.shared.preload(model.groups) }
+            .task(id: model.coversAhead) { await CoverCache.shared.prefetch(model.coversAhead) }
             // A tapped "time to post" reminder opens its reel.
             .onChange(of: PostReminders.shared.opened) { openFromReminder() }
             .onAppear {
