@@ -64,6 +64,8 @@ jobs:
           shot 4-posted -demo YES -demoScreen posted
           # Not for the store: shows tap-and-hold selection for review.
           shot x-select -demo YES -demoScreen select
+          # Not for the store: covers made from the videos.
+          shot x-no-thumbnails -demo YES -demoScreen queue -demoNoThumbnails YES
           shot 1-sign-in
           xcrun simctl ui "$UDID" appearance dark
           shot 5-queue-dark -demo YES -demoScreen queue

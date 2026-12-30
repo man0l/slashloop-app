@@ -277,7 +277,10 @@ struct QueueView: View {
             }
             // A tapped "time to post" reminder opens its reel.
             .onChange(of: PostReminders.shared.opened) { openFromReminder() }
-            .onAppear { VideoCache.prune() }
+            .onAppear {
+                VideoCache.prune()
+                CoverCache.shared.prune()
+            }
             .sheet(item: $scheduling) { group in
                 ScheduleSheet(group: group) { date in
                     Task { await model.schedule(group, at: date, session: session) }
@@ -490,7 +493,7 @@ struct PostRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Thumbnail(url: group.cover)
+            Thumbnail(source: group.coverSource)
                 .frame(width: 54, height: 96)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
@@ -571,18 +574,30 @@ struct StateBadge: View {
     }
 }
 
+/// A reel's cover: its thumbnail, or a frame of its video when it has none.
 struct Thumbnail: View {
-    let url: URL?
+    let source: CoverSource
+    @State private var cover: UIImage?
+
+    init(source: CoverSource) {
+        self.source = source
+        _cover = State(initialValue: CoverCache.shared.inMemory(source))
+    }
 
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                Rectangle().fill(Color(.tertiarySystemFill))
-                    .overlay(Image(systemName: "play.rectangle").foregroundStyle(.secondary))
+        Rectangle().fill(Color(.tertiarySystemFill))
+            .overlay {
+                if let cover {
+                    Image(uiImage: cover).resizable().scaledToFill().transition(.opacity)
+                } else {
+                    Image(systemName: "play.rectangle").foregroundStyle(.secondary)
+                }
             }
-        }
+            .clipped()
+            .animation(.easeOut(duration: 0.2), value: cover == nil)
+            .task(id: source) {
+                if let loaded = await CoverCache.shared.load(source) { cover = loaded }
+            }
     }
 }
 

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Slashloop
 
@@ -402,5 +403,129 @@ final class ManualPostTests: XCTestCase {
 
         let many = (0..<100).map { group("g\($0)", at: 1_900_000_100 + Double($0), rows: [("instagram", "MANUAL", true)]) }
         XCTAssertEqual(PostReminders.plan(many, now: now).count, PostReminders.limit)
+    }
+}
+
+/// Posts made without a thumbnail (or whose thumbnail is gone) still show a picture.
+final class CoverCacheTests: XCTestCase {
+    private var directory: URL!
+    private let video = URL(string: "https://cdn.test/reel.mp4")!
+    private let thumbnail = URL(string: "https://cdn.test/reel.jpg")!
+
+    /// Counts calls and fails the first few.
+    private actor Source {
+        private(set) var calls = 0
+        private let failures: Int
+        private let error: Error
+
+        init(failures: Int = 0, error: Error = URLError(.networkConnectionLost)) {
+            self.failures = failures
+            self.error = error
+        }
+
+        func picture() async throws -> UIImage {
+            calls += 1
+            if calls <= failures { throw error }
+            return UIGraphicsImageRenderer(size: CGSize(width: 9, height: 16)).image { context in
+                UIColor.orange.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 9, height: 16))
+            }
+        }
+    }
+
+    override func setUp() {
+        directory = FileManager.default.temporaryDirectory.appending(path: "covers-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeCache(thumbnails: Source = Source(), frames: Source = Source()) -> CoverCache {
+        CoverCache(directory: directory, retryDelay: .zero,
+                   download: { _ in try await thumbnails.picture() },
+                   frame: { _ in try await frames.picture() })
+    }
+
+    func testAPostWithoutAThumbnailPointsAtItsVideo() {
+        func group(thumbnail: String?) -> PostGroup {
+            PostGroup(groupId: "g", publishDate: 1, content: "",
+                      media: [Media(type: "video", url: video.absoluteString, thumbnail: thumbnail, alt: nil)],
+                      state: .published, posts: [])
+        }
+        XCTAssertEqual(group(thumbnail: nil).coverSource, CoverSource(image: nil, video: video))
+        XCTAssertEqual(group(thumbnail: thumbnail.absoluteString).coverSource, CoverSource(image: thumbnail, video: video))
+    }
+
+    func testTakesTheOpeningFrameOfARealReel() async throws {
+        let reel = try XCTUnwrap(Bundle.main.url(forResource: "demo-reel-1", withExtension: "mp4"))
+        let loaded = await CoverCache(directory: directory).load(CoverSource(image: nil, video: reel))
+        let cover = try XCTUnwrap(loaded)
+        XCTAssertGreaterThan(cover.size.height, cover.size.width, "upright")
+        XCTAssertLessThanOrEqual(cover.size.height, CGFloat(CoverCache.maxPixels))
+    }
+
+    func testAThumbnailWinsOverTheVideo() async {
+        let thumbnails = Source(), frames = Source()
+        let cover = await makeCache(thumbnails: thumbnails, frames: frames).load(CoverSource(image: thumbnail, video: video))
+        XCTAssertNotNil(cover)
+        let calls = await (thumbnails.calls, frames.calls)
+        XCTAssertEqual(calls.0, 1)
+        XCTAssertEqual(calls.1, 0)
+    }
+
+    func testRetriesADroppedConnection() async {
+        let thumbnails = Source(failures: 2), frames = Source()
+        let cover = await makeCache(thumbnails: thumbnails, frames: frames).load(CoverSource(image: thumbnail, video: video))
+        XCTAssertNotNil(cover)
+        let calls = await (thumbnails.calls, frames.calls)
+        XCTAssertEqual(calls.0, 3)
+        XCTAssertEqual(calls.1, 0)
+    }
+
+    func testAMissingThumbnailFallsBackToTheVideoAtOnce() async {
+        let thumbnails = Source(failures: .max, error: CoverCache.Unusable()), frames = Source()
+        let cover = await makeCache(thumbnails: thumbnails, frames: frames).load(CoverSource(image: thumbnail, video: video))
+        XCTAssertNotNil(cover)
+        let calls = await (thumbnails.calls, frames.calls)
+        XCTAssertEqual(calls.0, 1)
+        XCTAssertEqual(calls.1, 1)
+    }
+
+    func testRowsOfTheSameVideoShareOneLoad() async {
+        let frames = Source()
+        let cache = makeCache(frames: frames)
+        let source = CoverSource(image: nil, video: video)
+        XCTAssertNil(cache.inMemory(source))
+        async let first = cache.load(source)
+        async let second = cache.load(source)
+        async let third = cache.load(source)
+        let covers = await [first, second, third]
+        XCTAssertEqual(covers.compactMap { $0 }.count, 3)
+        let calls = await frames.calls
+        XCTAssertEqual(calls, 1)
+        XCTAssertNotNil(cache.inMemory(source), "the next row has it straight away")
+    }
+
+    func testManyCoversAllLoad() async {
+        let cache = makeCache()
+        let loaded = await withTaskGroup(of: Bool.self) { tasks in
+            for index in 0..<40 {
+                let source = CoverSource(image: nil, video: URL(string: "https://cdn.test/\(index).mp4")!)
+                tasks.addTask { await cache.load(source) != nil }
+            }
+            return await tasks.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        XCTAssertEqual(loaded, 40)
+    }
+
+    func testCoversSurviveARelaunch() async {
+        let source = CoverSource(image: nil, video: video)
+        _ = await makeCache().load(source)
+        let offline = Source(failures: .max)
+        let cover = await makeCache(frames: offline).load(source)
+        XCTAssertNotNil(cover)
+        let calls = await offline.calls
+        XCTAssertEqual(calls, 0)
     }
 }

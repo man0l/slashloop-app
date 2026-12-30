@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import SwiftUI
 
 /// One reel, a page of `PostPager`.
@@ -103,9 +104,9 @@ struct PostDetailView: View {
     private var preview: some View {
         ZStack {
             if let player {
-                VideoPlayer(player: player)
+                ReelPlayer(player: player, cover: group.coverSource)
             } else {
-                Thumbnail(url: group.cover)
+                Thumbnail(source: group.coverSource)
             }
         }
         .aspectRatio(9 / 16, contentMode: .fit)
@@ -276,6 +277,40 @@ struct PostDetailView: View {
             try? await Task.sleep(for: .seconds(3))
             if banner == text { banner = nil }
         }
+    }
+}
+
+/// The reel's video, with its cover in place of a black box until it has loaded.
+struct ReelPlayer: View {
+    let player: AVPlayer
+    let cover: CoverSource
+    @State private var isLoading: Bool
+
+    init(player: AVPlayer, cover: CoverSource) {
+        self.player = player
+        self.cover = cover
+        _isLoading = State(initialValue: player.currentItem?.status == .unknown)
+    }
+
+    var body: some View {
+        VideoPlayer(player: player) {
+            ZStack {
+                if isLoading {
+                    Thumbnail(source: cover)
+                        .overlay { ProgressView().controlSize(.large).tint(.white).shadow(radius: 4) }
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.3), value: isLoading)
+            .allowsHitTesting(false)
+        }
+        // A video that can't load leaves "unknown" too; the player then says so.
+        .onReceive(status) { if $0 != .unknown { isLoading = false } }
+    }
+
+    private var status: AnyPublisher<AVPlayerItem.Status, Never> {
+        guard let item = player.currentItem else { return Empty().eraseToAnyPublisher() }
+        return item.publisher(for: \.status).receive(on: DispatchQueue.main).eraseToAnyPublisher()
     }
 }
 

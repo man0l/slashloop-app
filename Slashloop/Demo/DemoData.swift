@@ -84,7 +84,7 @@ enum DemoData {
     private static func group(_ id: String, reel: Int, date: TimeInterval, caption: String, account: Account,
                               providers: [String], state: PostGroup.State = .queued, postState: String = "QUEUE") -> PostGroup {
         let video = Bundle.main.url(forResource: "demo-reel-\(reel)", withExtension: "mp4")?.absoluteString ?? ""
-        let cover = Bundle.main.url(forResource: "demo-reel-\(reel)", withExtension: "jpg")?.absoluteString
+        let cover = Screenshots.withoutThumbnails ? nil : Bundle.main.url(forResource: "demo-reel-\(reel)", withExtension: "jpg")?.absoluteString
         let posts = providers.map { provider in
             Post(id: "\(id)-\(provider)", provider: provider,
                  account: .init(id: "demo-\(account.profile)-\(provider)", name: account.name, profile: account.profile, picture: nil),

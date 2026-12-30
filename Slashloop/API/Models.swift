@@ -41,6 +41,7 @@ struct PostGroup: Decodable, Identifiable, Hashable {
     var date: Date? { publishDate > 0 ? Date(timeIntervalSince1970: publishDate) : nil }
     var video: Media? { media.first(where: \.isVideo) }
     var cover: URL? { (video?.thumbnail ?? media.first(where: { !$0.isVideo })?.url).flatMap(URL.init(string:)) }
+    var coverSource: CoverSource { CoverSource(image: cover, video: video.flatMap { URL(string: $0.url) }) }
     var providers: [String] { Array(Set(posts.map(\.provider))).sorted() }
 
     /// Still waiting to go out — what you'd post by hand. A reel planned as

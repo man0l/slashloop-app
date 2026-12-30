@@ -11,9 +11,13 @@ enum VideoCache {
     }
 
     static func localURL(for remote: URL) -> URL {
-        let digest = SHA256.hash(data: Data(remote.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let ext = ["mp4", "mov", "m4v"].contains(remote.pathExtension.lowercased()) ? remote.pathExtension.lowercased() : "mp4"
-        return directory.appending(path: "\(digest).\(ext)")
+        return directory.appending(path: "\(digest(remote)).\(ext)")
+    }
+
+    /// A file name for a URL.
+    static func digest(_ remote: URL) -> String {
+        SHA256.hash(data: Data(remote.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 
     static func cached(_ remote: URL) -> URL? {
@@ -42,7 +46,11 @@ enum VideoCache {
     }
 
     /// Drop videos older than a week so Caches doesn't grow forever.
-    static func prune(olderThan age: TimeInterval = 7 * 86_400) {
+    static func prune() {
+        prune(directory, olderThan: 7 * 86_400)
+    }
+
+    static func prune(_ directory: URL, olderThan age: TimeInterval) {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
         for file in files {
