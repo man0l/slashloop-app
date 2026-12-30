@@ -2,7 +2,7 @@ import Foundation
 
 /// Sample reels for "Try the demo" (no slashloop account needed) and the App
 /// Store screenshots. They are real reels from the slashloop queue (first 8 s,
-/// 540 x 960), with their real captions and accounts. The videos ship in the
+/// 540 x 960) and one slideshow, with their real captions and accounts. They ship in the
 /// app bundle, so the whole flow, from save to Photos to the Instagram
 /// handoff, works offline.
 @MainActor
@@ -32,6 +32,9 @@ enum DemoData {
             group("demo-2", reel: 1, date: slot(1),
                   caption: "Pause it before the teacher walks past.\n\n6x − 9 = 21. What is 2x − 3? Pause it, find it, drop what you got below. Number only. Hint: divide the whole thing.\n\n#SAT #SATmath #digitalSAT #SATprep #algebra",
                   account: calmExam, providers: ["instagram"]),
+            slideshow("demo-9", slides: 5, date: slot(0) + 2700,
+                      caption: "the 20% trap. comment your answer ⬇️ the app is CalmLock SAT Math #sat #satmath #satprep #mathtricks",
+                      account: sloane),
             group("demo-3", reel: 3, date: slot(2),
                   caption: "Send this to the friend who's stuck at 700.\n\nIn this town, every elevator stops at floor 700. Everyone rides. The 800 button just blinks.\n\n#inthistown #roblox #SATmath #desmos",
                   account: calmExam, providers: ["instagram"]),
@@ -80,6 +83,17 @@ enum DemoData {
     private static let calmExam: Account = ("Sat Math Prep App", "calmexam")
     private static let sloane: Account = ("Sloane", "sloane.satprep")
     private static let julia: Account = ("Julia | Austin", "julia.honest")
+
+    private static func slideshow(_ id: String, slides: Int, date: TimeInterval, caption: String, account: Account) -> PostGroup {
+        let media = (1...slides).map { slide in
+            Media(type: "image", url: Bundle.main.url(forResource: "demo-slide-\(slide)", withExtension: "jpg")?.absoluteString ?? "", thumbnail: nil, alt: nil)
+        }
+        let inInbox = Screenshots.slidesInInbox
+        let post = Post(id: "\(id)-tiktok", provider: "tiktok",
+                        account: .init(id: "demo-\(account.profile)-tiktok", name: account.name, profile: account.profile, picture: nil),
+                        state: inInbox ? "PUBLISHED" : "QUEUE", releaseUrl: inInbox ? "https://www.tiktok.com/messages" : nil, error: nil, needsReconnect: nil)
+        return PostGroup(groupId: id, publishDate: date, content: caption, media: media, state: inInbox ? .published : .queued, posts: [post])
+    }
 
     private static func group(_ id: String, reel: Int, date: TimeInterval, caption: String, account: Account,
                               providers: [String], state: PostGroup.State = .queued, postState: String = "QUEUE") -> PostGroup {

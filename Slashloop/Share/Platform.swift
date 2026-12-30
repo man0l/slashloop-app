@@ -31,6 +31,8 @@ enum Platform: String, CaseIterable, Identifiable {
     enum Status: Equatable {
         case notScheduled
         case scheduled([String])
+        /// A slideshow delivered to the accounts' TikTok inbox, not posted yet.
+        case inInbox([String])
         case posted
     }
 
@@ -38,8 +40,15 @@ enum Platform: String, CaseIterable, Identifiable {
         let rows = group.posts.filter { $0.provider == rawValue }
         if rows.isEmpty { return .notScheduled }
         let open = rows.filter(\.isOpen)
-        if open.isEmpty { return .posted }
-        return .scheduled(open.map { $0.account.profile.map { "@\($0)" } ?? $0.account.name ?? name })
+        let drafts = group.isInTikTokInbox ? rows.filter(\.isTikTokDraft) : []
+        if open.isEmpty { return drafts.isEmpty ? .posted : .inInbox(drafts.map(\.handle)) }
+        return .scheduled(open.map(\.handle))
+    }
+
+    /// Where a post can go: a slideshow only to TikTok, and to Instagram when it's planned there too.
+    static func choices(for group: PostGroup) -> [Platform] {
+        guard group.isSlideshow else { return allCases }
+        return allCases.filter { $0 == .tiktok || ($0 == .instagram && group.providers.contains($0.rawValue)) }
     }
 }
 
