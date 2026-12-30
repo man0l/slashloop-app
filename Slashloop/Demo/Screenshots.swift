@@ -1,11 +1,13 @@
 import Foundation
 
 /// Launch arguments the App Store screenshot run uses (.github/workflows/screenshots.yml):
-/// `-demo YES` signs into the sample reels, `-demoScreen detail|posted|select` opens a screen.
+/// `-demo YES` signs into the sample reels, `-demoScreen detail|posted|select` opens a screen,
+/// `-demoNoThumbnails YES` drops their thumbnails, like posts made without one.
 @MainActor
 enum Screenshots {
     static var screen: String? { UserDefaults.standard.string(forKey: "demoScreen") }
     static var isRunning: Bool { screen != nil }
+    nonisolated static var withoutThumbnails: Bool { UserDefaults.standard.bool(forKey: "demoNoThumbnails") }
 
     private static var opened = false
 
