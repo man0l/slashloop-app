@@ -1,8 +1,8 @@
 name: Release archive
 
-# Builds an unsigned App Store archive of the app. The repo is public, so no
-# Apple signing material lives here: the .app is signed and uploaded to App
-# Store Connect outside CI with the team's distribution certificate.
+# Builds an unsigned App Store archive on every push to main, with no Apple
+# signing material. testflight.yml, run by hand, makes the signed build and
+# uploads it.
 
 on:
   push:

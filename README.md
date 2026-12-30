@@ -96,6 +96,23 @@ iPhone simulator for every push. `release.yml` builds the unsigned App Store arc
 `screenshots.yml` captures the App Store screenshots from demo mode on the 6.9" simulator.
 Launch the app with `-demo YES` (and `-demoScreen detail|posted`) to open the same screens.
 
+### TestFlight
+
+Actions → **TestFlight** → **Run workflow** builds `main`, signs it and uploads it. It shows in
+TestFlight once Apple has processed it; nothing is submitted for review. It needs these
+secrets (Settings → Secrets and variables → Actions):
+
+| Secret | What |
+|---|---|
+| `IOS_DIST_CERTIFICATE_P12` | The team's Apple Distribution certificate with its private key, as a base64-encoded `.p12` |
+| `IOS_DIST_CERTIFICATE_PASSWORD` | The password that `.p12` was exported with |
+| `APP_STORE_CONNECT_KEY_ID` | App Store Connect → Users and Access → Integrations → Team Keys. A key with the Admin role has all the access this needs |
+| `APP_STORE_CONNECT_ISSUER_ID` | On the same page |
+| `APP_STORE_CONNECT_API_KEY_BASE64` | That key's `.p8` file, base64-encoded |
+
+The run makes its own profile, **Slashloop CI App Store**, each time. For a new version, raise
+`MARKETING_VERSION` in `project.yml` first; the build number takes care of itself.
+
 ## Layout
 
 ```
