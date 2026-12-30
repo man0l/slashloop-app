@@ -75,7 +75,8 @@ final class SessionStore {
     func signOut() async {
         if let session, !session.isDemo { await client.signOut(session) }
         store(nil)
-        await PostReminders.shared.clear()
+        AccountScope.forgetLanes()
+        await PostReminders.shared.sync([])
     }
 
     /// Files the deletion request with slashloop, then signs out.

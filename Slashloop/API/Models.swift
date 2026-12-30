@@ -7,12 +7,39 @@ struct CalendarResponse: Decodable {
     /// Whether "Only my accounts" applies to this login and was applied (SLA-2003).
     /// Older servers send none.
     var accountsFilter: AccountsFilter? = nil
+    /// Every lane this login can see, however the feed is narrowed. Older servers send none.
+    var lanes: [Lane]? = nil
 
     struct AccountsFilter: Decodable, Equatable {
         /// This login is an invited account, so the feed can be narrowed.
         let available: Bool
         /// The feed holds only the accounts this login connected.
         let applied: Bool
+    }
+}
+
+/// Accounts slashloop groups together ("lane:calmexam" on each of them).
+struct Lane: Codable, Hashable, Identifiable {
+    /// nil: the accounts without a lane.
+    let lane: String?
+    let accounts: [Account]
+
+    struct Account: Codable, Hashable {
+        let provider: String
+        let profile: String?
+        let name: String?
+        /// This login connected it.
+        var mine: Bool? = nil
+    }
+
+    /// Also what the feed request sends: an empty lane is the accounts without one.
+    var id: String { lane ?? "" }
+    var title: String { lane ?? "No lane" }
+    var isMine: Bool { accounts.contains { $0.mine == true } }
+    /// The accounts' handles, each once.
+    var handles: String {
+        var seen = Set<String>()
+        return accounts.compactMap { $0.profile ?? $0.name }.filter { seen.insert($0.lowercased()).inserted }.joined(separator: ", ")
     }
 }
 
@@ -43,6 +70,7 @@ struct PostGroup: Decodable, Identifiable, Hashable {
     var cover: URL? { (video?.thumbnail ?? media.first(where: { !$0.isVideo })?.url).flatMap(URL.init(string:)) }
     var coverSource: CoverSource { CoverSource(image: cover, video: video.flatMap { URL(string: $0.url) }) }
     var providers: [String] { Array(Set(posts.map(\.provider))).sorted() }
+    var lanes: [String] { Array(Set(posts.compactMap(\.account.lane))).sorted() }
 
     /// Still waiting to go out — what you'd post by hand. A reel planned as
     /// "post manually" in slashloop waits too until it's marked posted.
@@ -112,6 +140,7 @@ struct Post: Decodable, Hashable, Identifiable {
         let name: String?
         let profile: String?
         let picture: String?
+        var lane: String? = nil
     }
 
     var isOpen: Bool { ["QUEUE", "ERROR", "DRAFT", "SCRUB"].contains(state) || isManualToPost }

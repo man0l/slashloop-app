@@ -21,7 +21,8 @@ struct SlashloopAPI {
     var urlSession: URLSession = .shared
 
     /// Groups scheduled from `from` to `to`, plus drafts (the server always adds those);
-    /// only the accounts this login connected while "Only my accounts" is on.
+    /// only the lanes picked in Settings, or the accounts this login connected
+    /// while "Only my accounts" is on (AccountScope).
     func posts(from: Date, to: Date) async throws -> CalendarResponse {
         if session.isDemo { return DemoData.calendar() }
         var components = URLComponents(url: AppConfig.apiBase.appending(path: "api/social/posts"), resolvingAgainstBaseURL: false)!

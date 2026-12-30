@@ -11,6 +11,20 @@ struct SettingsView: View {
     @AppStorage(PostReminders.enabledKey) private var reminders = true
     @AppStorage(AccountScope.onlyMineKey) private var onlyMine = true
     @AppStorage(AccountScope.availableKey) private var onlyMineAvailable = false
+    @AppStorage(AccountScope.shownKey) private var shownLanes = LaneSet()
+    @AppStorage(AccountScope.mutedKey) private var mutedLanes = LaneSet()
+
+    /// The lanes in the queue, each with a reminder switch. With just one
+    /// there's nothing to choose, unless one is off and has to come back on.
+    private var reminderLanes: [Lane] {
+        let lanes = AccountScope.inQueue(AccountScope.lanes, shown: shownLanes, onlyMine: onlyMine && onlyMineAvailable)
+        return lanes.count > 1 || lanes.contains { mutedLanes.contains($0.id) } ? lanes : []
+    }
+
+    private var postsToSee: String {
+        if !shownLanes.isEmpty { return AccountScope.lanes.filter { shownLanes.contains($0.id) }.map(\.title).joined(separator: ", ") }
+        return onlyMine && onlyMineAvailable ? "Only my accounts" : "Every account"
+    }
 
     var body: some View {
         NavigationStack {
@@ -33,24 +47,37 @@ struct SettingsView: View {
                 } footer: {
                     Text("Days and post times show in this time zone. Pick the one your posts are planned for, like New York, if it isn't where you are.")
                 }
-                if !session.isDemo && onlyMineAvailable {
+                if !session.isDemo && (onlyMineAvailable || !AccountScope.lanes.isEmpty) {
                     Section {
-                        Toggle("Only my accounts", isOn: $onlyMine)
+                        NavigationLink {
+                            PostsToSeeView()
+                        } label: {
+                            LabeledContent("Posts to see", value: postsToSee)
+                        }
                     } footer: {
-                        Text(onlyMine
-                             ? "You see the reels for the accounts you connected. Turn this off to see every post on the team."
-                             : "You see every post on the team. Turn this on to see only the accounts you connected.")
+                        Text("Pick the lanes in your queue, like calmexam and sloane, even when their accounts were connected with different emails.")
                     }
                 }
                 if !session.isDemo {
                     Section {
                         Toggle("Remind me to post", isOn: $reminders)
+                        if reminders {
+                            ForEach(reminderLanes) { lane in
+                                Toggle(isOn: Binding(
+                                    get: { !mutedLanes.contains(lane.id) },
+                                    set: { mutedLanes.set(lane.id, !$0) }
+                                )) {
+                                    LaneLabel(lane: lane)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Notifications")
                     } footer: {
-                        Text("A notification when it's time to post a reel you planned to post by hand. Turn notifications on for Slashloop in iOS Settings if they don't show.")
+                        Text("A notification when it's time to post a reel you planned to post by hand, for the lanes in your queue. Open the app after planning new reels so it can set their reminders. Turn notifications on for Slashloop in iOS Settings if they don't show.")
                     }
-                    .onChange(of: reminders) { _, on in
-                        if !on { Task { await PostReminders.shared.clear() } }
-                    }
+                    .onChange(of: reminders) { Task { await PostReminders.shared.resync() } }
+                    .onChange(of: mutedLanes) { Task { await PostReminders.shared.resync() } }
                 }
                 if !session.isDemo {
                     Section {
@@ -115,6 +142,84 @@ struct SettingsView: View {
                         dismiss()
                     }
                 }
+            }
+        }
+    }
+}
+
+/// What the queue holds: the accounts this login connected, every account, or
+/// the lanes ticked here.
+struct PostsToSeeView: View {
+    @AppStorage(AccountScope.onlyMineKey) private var onlyMine = true
+    @AppStorage(AccountScope.availableKey) private var onlyMineAvailable = false
+    @AppStorage(AccountScope.shownKey) private var shownLanes = LaneSet()
+    /// As they were on opening, so an unticked lane stays in place.
+    @State private var lanes = AccountScope.lanes
+
+    var body: some View {
+        List {
+            Section {
+                if onlyMineAvailable {
+                    row(on: shownLanes.isEmpty && onlyMine) {
+                        shownLanes = LaneSet()
+                        onlyMine = true
+                    } label: {
+                        Text("Only my accounts")
+                        Text("The ones you connected with this login").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                row(on: shownLanes.isEmpty && !(onlyMine && onlyMineAvailable)) {
+                    shownLanes = LaneSet()
+                    if onlyMineAvailable { onlyMine = false }
+                } label: {
+                    Text("Every account")
+                    Text("Every post on the team").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !lanes.isEmpty {
+                Section {
+                    ForEach(lanes) { lane in
+                        row(on: shownLanes.contains(lane.id)) {
+                            shownLanes.set(lane.id, !shownLanes.contains(lane.id))
+                        } label: {
+                            LaneLabel(lane: lane)
+                        }
+                    }
+                } header: {
+                    Text("Or just these lanes")
+                } footer: {
+                    Text("Tick as many as you like. Reminders come only from the lanes you see; turn single ones off under Notifications.")
+                }
+            }
+        }
+        .navigationTitle("Posts to see")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(on: Bool, pick: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button(action: pick) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2, content: label)
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                if on {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold)
+                }
+            }
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A lane's name over the accounts in it.
+struct LaneLabel: View {
+    let lane: Lane
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(lane.title)
+            if !lane.handles.isEmpty {
+                Text(lane.handles).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
