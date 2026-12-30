@@ -774,7 +774,27 @@ final class CoverCacheTests: XCTestCase {
         }
     }
 
+    /// A head start that lasts until the test ends it, however slow the machine is.
+    private actor HeadStart {
+        private var isOver = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if !isOver { await withCheckedContinuation { waiting.append($0) } }
+        }
+
+        func end() {
+            isOver = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
     private func makeCache(_ server: Server, frames: Server, headStart: Duration = .seconds(30)) -> CoverCache {
+        makeCache(server, frames: frames) { try? await Task.sleep(for: headStart) }
+    }
+
+    private func makeCache(_ server: Server, frames: Server, headStart: @escaping @Sendable () async -> Void) -> CoverCache {
         CoverCache(directory: directory, retryDelay: .zero, headStart: headStart,
                    download: { try await server.picture($0) }, frame: { try await frames.picture($0) })
     }
@@ -791,11 +811,13 @@ final class CoverCacheTests: XCTestCase {
 
     func testTheSmallCoverIsEnough() async {
         for source in [CoverSource(image: hostedThumbnail, video: hostedVideo), CoverSource(image: nil, video: hostedVideo)] {
-            let server = Server(), frames = Server()
-            let cache = makeCache(server, frames: frames, headStart: .milliseconds(300))
+            let server = Server(), frames = Server(), headStart = HeadStart()
+            let cache = makeCache(server, frames: frames) { await headStart.wait() }
             let cover = await cache.load(source)
             XCTAssertNotNil(cover)
             XCTAssertNotNil(cache.inMemory(source))
+            // The cover is here before the head start ends: time for a needless read to show up.
+            await headStart.end()
             try? await Task.sleep(for: .milliseconds(500))
             let asked = await (server.asked, frames.asked)
             XCTAssertEqual(asked.0, [source.small!])

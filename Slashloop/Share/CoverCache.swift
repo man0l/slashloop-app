@@ -49,7 +49,8 @@ actor CoverCache {
     private nonisolated(unsafe) let memory: NSCache<NSURL, UIImage>
     private let directory: URL
     private let retryDelay: Duration
-    private let headStart: Duration
+    /// Returns once a small cover has had its head start on the video.
+    private let headStart: @Sendable () async -> Void
     private let download: Maker
     private let frame: Maker
     private var running: [URL: Task<UIImage?, Never>] = [:]
@@ -58,7 +59,7 @@ actor CoverCache {
 
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "covers", directoryHint: .isDirectory),
          retryDelay: Duration = .seconds(1),
-         headStart: Duration = .milliseconds(400),
+         headStart: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .milliseconds(400)) },
          download: @escaping Maker = CoverCache.download,
          frame: @escaping Maker = CoverCache.openingFrame) {
         let memory = NSCache<NSURL, UIImage>()
@@ -94,7 +95,7 @@ actor CoverCache {
         let (covers, found) = AsyncStream.makeStream(of: UIImage?.self)
         Task { found.yield(await picture(small, isSmall: true, make: download)) }
         Task {
-            try? await Task.sleep(for: headStart)
+            await headStart()
             if let image = inMemory(source) { found.yield(image) } else { found.yield(await original(source)) }
         }
         var tries = 2
