@@ -1,34 +1,28 @@
-// Prints how far Apple is with the latest TestFlight builds. Read-only.
+// Waits until Apple has a build ready for testers. Read-only.
 import { createPrivateKey, sign } from 'node:crypto';
 
-const keyId = process.env.APP_STORE_CONNECT_KEY_ID.trim();
-const issuer = process.env.APP_STORE_CONNECT_ISSUER_ID.trim();
+const wanted = process.env.BUILD;
 const b64url = (value) => Buffer.from(value).toString('base64url');
-const now = Math.floor(Date.now() / 1000);
-const head = b64url(JSON.stringify({ alg: 'ES256', kid: keyId, typ: 'JWT' }));
-const body = b64url(JSON.stringify({ iss: issuer, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' }));
-const signature = sign('sha256', Buffer.from(`${head}.${body}`), { key: createPrivateKey(process.env.APP_STORE_CONNECT_API_KEY), dsaEncoding: 'ieee-p1363' });
 
 async function get(path) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64url(JSON.stringify({ alg: 'ES256', kid: process.env.APP_STORE_CONNECT_KEY_ID.trim(), typ: 'JWT' }));
+  const body = b64url(JSON.stringify({ iss: process.env.APP_STORE_CONNECT_ISSUER_ID.trim(), iat: now, exp: now + 300, aud: 'appstoreconnect-v1' }));
+  const signature = sign('sha256', Buffer.from(`${head}.${body}`), { key: createPrivateKey(process.env.APP_STORE_CONNECT_API_KEY), dsaEncoding: 'ieee-p1363' });
   const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, { headers: { Authorization: `Bearer ${head}.${body}.${b64url(signature)}` } });
   if (!response.ok) throw new Error(`${path} -> ${response.status}: ${await response.text()}`);
   return response.json();
 }
 
 const app = (await get('/v1/apps?filter[bundleId]=dev.slashloop.app')).data[0];
-const builds = await get(`/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=5&include=preReleaseVersion,buildBetaDetail`);
-const included = new Map(builds.included.map((item) => [`${item.type}/${item.id}`, item.attributes]));
-const related = (build, name) => {
-  const link = build.relationships[name]?.data;
-  return (link && included.get(`${link.type}/${link.id}`)) ?? {};
-};
-for (const build of builds.data) {
-  const { version, processingState, uploadedDate, expired } = build.attributes;
-  console.log(`${related(build, 'preReleaseVersion').version} (${version}) uploaded=${uploadedDate} processing=${processingState} internal=${related(build, 'buildBetaDetail').internalBuildState} external=${related(build, 'buildBetaDetail').externalBuildState} expired=${expired}`);
+let last;
+for (const end = Date.now() + 50 * 60_000; Date.now() < end; await new Promise((done) => setTimeout(done, 30_000))) {
+  const found = await get(`/v1/builds?filter[app]=${app.id}&filter[version]=${wanted}&include=buildBetaDetail`);
+  const processing = found.data[0]?.attributes.processingState ?? 'NOT LISTED';
+  const testing = found.included?.[0]?.attributes.internalBuildState ?? '-';
+  const state = `STATE build ${wanted}: processing=${processing} testing=${testing}`;
+  if (state !== last) console.log(new Date().toISOString(), state);
+  last = state;
+  if (testing === 'IN_BETA_TESTING' || ['FAILED', 'INVALID'].includes(processing)) process.exit(0);
 }
-const groups = await get(`/v1/betaGroups?filter[app]=${app.id}&limit=50`);
-for (const [index, group] of groups.data.entries()) {
-  const inGroup = (await get(`/v1/betaGroups/${group.id}/builds?limit=20&fields[builds]=version`)).data.map((item) => item.attributes.version);
-  const testers = (await get(`/v1/betaGroups/${group.id}/relationships/betaTesters?limit=200`)).data.length;
-  console.log(`group ${index + 1}: internal=${group.attributes.isInternalGroup} allBuilds=${group.attributes.hasAccessToAllBuilds} testers=${testers} builds=${inGroup.join(',')}`);
-}
+console.log('STATE gave up waiting');
